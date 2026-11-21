@@ -8,20 +8,33 @@ import { Shimmer } from '@/components/ai-elements/shimmer';
 import { normalizeMathDelimiters } from '@/lib/normalize-math.ts';
 import type { ChatModelOption } from './chat-models.ts';
 
-type Session = { id: string; model: string; messages: UIMessage[] };
+type Session = { id: string; model: string; messages: UIMessage[]; textHistoryThrough?: string };
 type ChatHistory = { sessions: Session[]; active: string };
 
 const storageKey = 'windows-assistant.chats.v1';
 const chatTransport = new DefaultChatTransport({
   api: '/api/chat',
   prepareSendMessagesRequest({ id, messages, body }) {
-    // A stopped stream may end before a tool has returned a result.
-    const finishedMessages = messages.map(message => ({
-      ...message,
-      parts: message.parts.filter(part => !isToolUIPart(part) ||
-        part.state === 'output-available' || part.state === 'output-error'),
-    })).filter(message => message.parts.some(part => part.type !== 'step-start'));
-    return { body: { ...body, id, messages: finishedMessages } };
+    const { model, textHistoryThrough } = body ?? {};
+    const switchIndex = messages.findIndex(message => message.id === textHistoryThrough);
+    const finishedMessages = messages.map((message, index) => {
+      // Older turns carry only portable conversation text when replayed to a new model.
+      if (index <= switchIndex) {
+        return {
+          id: message.id,
+          role: message.role,
+          parts: message.parts.filter(part => part.type === 'text').map(({ text }) => ({ type: 'text' as const, text })),
+        };
+      }
+
+      // A stopped stream may end before a tool has returned a result.
+      return {
+        ...message,
+        parts: message.parts.filter(part => !isToolUIPart(part) ||
+          part.state === 'output-available' || part.state === 'output-error'),
+      };
+    }).filter(message => message.parts.some(part => part.type !== 'step-start'));
+    return { body: { model, id, messages: finishedMessages } };
   },
 });
 const prompts = ['现在几点了？', '总结一下项目里的学习agent日志.md', '你能调用哪些本机工具？'];
@@ -89,7 +102,9 @@ export function ChatWorkspace({ models }: { models: ChatModelOption[] }) {
   function changeModel(model: string) {
     setHistory(current => current && {
       ...current,
-      sessions: current.sessions.map(item => item.id === current.active && !item.messages.length ? { ...item, model } : item),
+      sessions: current.sessions.map(item => item.id === current.active && item.model !== model
+        ? { ...item, model, textHistoryThrough: item.messages.at(-1)?.id }
+        : item),
     });
   }
 
@@ -159,7 +174,7 @@ function ChatPanel({ session, models, storageError, changeModel, saveMessages, o
   function send(text: string) {
     if (!text.trim() || busy || !modelAvailable) return;
     followOutput.current = true;
-    void sendMessage({ text: text.trim() }, { body: { model: session.model } });
+    void sendMessage({ text: text.trim() }, { body: { model: session.model, textHistoryThrough: session.textHistoryThrough } });
     setInput('');
   }
 
@@ -172,7 +187,7 @@ function ChatPanel({ session, models, storageError, changeModel, saveMessages, o
     <section className="chat-panel" aria-label="当前对话">
       <header className="chat-header">
         <span className="header-title">{titleFor({ ...session, messages })}</span>
-        <select aria-label="对话模型" value={session.model} disabled={busy || !!messages.length || !models.length} onChange={event => changeModel(event.target.value)}>
+        <select aria-label="对话模型" title="切换后，下一条请求会把已有对话文本发给选中的模型" value={session.model} disabled={busy || !models.length} onChange={event => changeModel(event.target.value)}>
           {!modelAvailable && <option value={session.model}>模型未配置或已变更</option>}
           {models.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
         </select>
@@ -204,7 +219,7 @@ function ChatPanel({ session, models, storageError, changeModel, saveMessages, o
 
       <div className="composer-region">
         {storageError && <p className="chat-notice" role="status">{storageError}</p>}
-        {!modelAvailable && <p className="chat-notice" role="status">请检查项目的 .env。已有会话沿用原模型，配置变更后可新建对话。</p>}
+        {!modelAvailable && <p className="chat-notice" role="status">请从上方选择可用模型，或检查项目的 .env 配置。</p>}
         {error && <p className="chat-notice" role="alert">{error.message}</p>}
         <form className="composer" onSubmit={submit}>
           <textarea
