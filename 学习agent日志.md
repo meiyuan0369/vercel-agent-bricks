@@ -12,10 +12,13 @@
 - 2026-11-21：网页支持同一会话内切换模型。用模拟回复验证切换与刷新后，下一条请求仍带上此前的对话原文。
 - 2026-11-21：在网页中接入模型推理摘要和 Agent 步骤，模型与推理强度移至发送按钮旁。实测 Terra 的 Responses API 可返回摘要，模拟中转站验证两步工具循环。
 - 2026-11-21：注册 `webSearch`，用 Tavily 官方 Search API 为网页和 CLI 增加联网搜索。通过本机聊天路由实测返回 5 条来源。
+- 2026-11-21：增加个人微信 iLink 入口，复用同一个本机 Agent。已模拟验证扫码账号限定、微信收发与 Agent 回复。
 
 # 项目结构
 
 日常使用 `npm run ui`，由一个 Next.js 进程在 `127.0.0.1:3000` 提供网页和同源 `/api/chat`。Agent 在处理请求时由后端创建，网页和 Agent 之间无需再启动单独的服务。`npm run chat` 保留为独立的终端入口，可用来学习 `agent.stream()`、验证模型连接和排查工具问题。
+
+微信首次使用时运行 `npm run weixin:login` 并扫码，之后用 `npm run weixin` 启动本机监听。微信会话中的 `/ping` 用于验证连接，普通文字交给共享 Agent。微信对话历史存在监听进程内存中。
 
 接入 Vercel 组件时保留官方源码和能力。发现兼容问题或功能短板后，先确认需要修改的范围。项目自己的接线和适配置于独立文件。
 
@@ -45,20 +48,28 @@ vercel-ai-sdk-cli/
 ├── lib/                              应用内的辅助代码
 │   ├── normalize-math.ts             [AI 编写] 显示时适配 GPT 的 LaTeX 分隔符，保留消息原文
 │   └── utils.ts                      [AI 编写] 合并样式类名，供官方 UI 组件使用
-├── src/                              共享 Agent 与终端入口
+├── src/                              共享 Agent、终端与微信入口
 │   ├── agent/
 │   │   ├── local-agent.ts            [AI 编写] 用官方 ToolLoopAgent 装配提示词和工具，供网页与 CLI 共用
 │   │   ├── model-routing.ts          [AI 编写] 用官方适配器连接 OpenAI、中转站和 AI Gateway，配置推理强度
+│   │   ├── model-transport.ts        [AI 编写] 为模型请求提供直连或指定代理的网络连接
 │   │   ├── read-text-file.ts         [AI 编写] 注册受项目路径和文件大小限制的文本读取工具
 │   │   └── web-search.ts             [AI 编写] 用官方 Tavily Search API 搜索公开网页，返回标题、链接和片段
-│   └── cli/
-│       └── chat.ts                   [AI 编写] npm run chat 入口，支持终端对话、模型切换、推理强度和流式输出
+│   ├── cli/
+│   │   └── chat.ts                   [AI 编写] npm run chat 入口，支持终端对话、模型切换、推理强度和流式输出
+│   └── weixin/
+│       ├── channel.ts                [AI 编写] 用 Vercel Chat SDK 和社区微信适配器接收绑定账号的私聊并回复
+│       ├── credentials.ts            [AI 编写] 读写本机凭据并验证扫码账号和服务地址
+│       ├── login.ts                  [AI 编写] 用社区适配器扫码登录，生成临时二维码并保存凭据
+│       ├── run.ts                    [AI 编写] 启动微信监听，复用现有 Agent 和模型配置
+│       └── transport.ts              [AI 编写] 限定 iLink 请求目标，独立于模型线路配置网络
+├── .weixin/                           [本机生成] 微信凭据及扫码时的临时二维码，已加入 Git 忽略规则
 ├── .env                              [本机配置] API 地址、密钥和代理，密钥由用户填写
 ├── .gitignore                        [项目配置] 定义密钥、依赖和生成文件的 Git 忽略规则
 ├── next-env.d.ts                     [Next.js 生成] 网页的框架类型声明
 ├── next.config.ts                    [AI 编写] Next.js 运行配置及网页 TypeScript 配置入口
 ├── package-lock.json                 [npm 生成] 记录安装的依赖版本
-├── package.json                      [项目配置] 声明依赖及 npm run ui、npm run chat 等命令
+├── package.json                      [项目配置] 声明网页、CLI 与微信入口的依赖和启动命令
 ├── postcss.config.mjs                [AI 编写] 配置 Tailwind CSS 的 PostCSS 插件
 ├── tsconfig.json                     [AI 编写] CLI 的 TypeScript 检查配置
 ├── tsconfig.ui.json                  [AI 编写] 网页的 TypeScript 检查配置及官方组件的导入别名

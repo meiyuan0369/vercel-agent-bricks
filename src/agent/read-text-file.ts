@@ -12,7 +12,7 @@ function checkedRelativePath(projectRoot: string, absolutePath: string): string 
 
   const protectedPath = path.split(sep).some((part) => {
     const name = part.toLowerCase().replace(/[ .]+$/, '');
-    return name === '.git' || name === '.env' || name.startsWith('.env.') ||
+    return name === '.git' || name === '.weixin' || name === '.env' || name.startsWith('.env.') ||
       (process.platform === 'win32' && name.includes(':'));
   });
   if (protectedPath) {
