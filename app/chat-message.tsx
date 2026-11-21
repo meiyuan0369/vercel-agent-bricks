@@ -1,0 +1,100 @@
+'use client';
+
+import { getToolName, isToolUIPart, type UIMessage } from 'ai';
+import { Message, MessageContent, MessageResponse } from '@/components/ai-elements/message';
+import { normalizeMathDelimiters } from '@/lib/normalize-math.ts';
+
+export type ChatMessageMetadata = { reasoningSource?: 'summary' | 'provider'; elapsedMs?: number };
+export type ChatUIMessage = UIMessage<ChatMessageMetadata>;
+
+const toolLabels: Record<string, string> = { getLocalTime: '读取本机时间', readTextFile: '读取项目文件' };
+
+function elapsedLabel(elapsedMs: number): string {
+  const seconds = Math.floor(elapsedMs / 1_000);
+  if (seconds < 1) return '不到 1 秒';
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  return seconds % 60 ? `${minutes} 分 ${seconds % 60} 秒` : `${minutes} 分钟`;
+}
+
+export function ChatMessage({ message, streaming }: { message: ChatUIMessage; streaming: boolean }) {
+  if (message.role === 'user') {
+    return (
+      <Message from="user" className="chat-message">
+        <span className="message-label">你</span>
+        <MessageContent className="chat-message-content">
+          {message.parts.map((part, index) => part.type === 'text' && <p key={index} className="user-text">{part.text}</p>)}
+        </MessageContent>
+      </Message>
+    );
+  }
+
+  const steps: ChatUIMessage['parts'][] = [];
+  let modelCalls = 0;
+  for (const part of message.parts) {
+    if (part.type === 'step-start') {
+      modelCalls++;
+      steps.push([]);
+    } else if (steps.length) {
+      steps.at(-1)?.push(part);
+    } else {
+      steps.push([part]);
+    }
+  }
+
+  const finalParts = steps.at(-1) ?? [];
+  const hasReasoning = message.parts.some(part => part.type === 'reasoning' && part.text.trim());
+  const hasActivity = modelCalls > 0 || hasReasoning || message.parts.some(isToolUIPart);
+  const source = message.metadata?.reasoningSource === 'summary' ? '模型推理摘要' : '供应商返回的推理文本';
+  const elapsedMs = message.metadata?.elapsedMs;
+  if (!hasActivity && !finalParts.some(part => part.type === 'text')) return null;
+
+  return (
+    <Message from="assistant" className="chat-message">
+      <span className="message-label">助手</span>
+      <MessageContent className="chat-message-content">
+        {hasActivity && (
+          <details className="agent-activity">
+            <summary>
+              执行过程{modelCalls > 0 && ` · ${modelCalls} 次模型调用`}
+              {streaming ? ' · 进行中' : typeof elapsedMs === 'number' && ` · 用时 ${elapsedLabel(elapsedMs)}`}
+            </summary>
+            <ol className="agent-steps">
+              {steps.map((parts, stepIndex) => (
+                <li key={stepIndex}>
+                  <p className="activity-label">{modelCalls ? `第 ${stepIndex + 1} 次模型调用` : '本轮活动'}</p>
+                  {parts.map((part, index) => {
+                    if (part.type === 'reasoning' && part.text.trim()) {
+                      return <div className="reasoning-part" key={index}>
+                        <p className="activity-label">{source}</p>
+                        <MessageResponse isAnimating={streaming && part.state === 'streaming'}>{normalizeMathDelimiters(part.text)}</MessageResponse>
+                      </div>;
+                    }
+                    if (part.type === 'text' && parts !== finalParts) {
+                      return <div className="reasoning-part" key={index}>
+                        <p className="activity-label">模型进度消息</p>
+                        <MessageResponse>{normalizeMathDelimiters(part.text)}</MessageResponse>
+                      </div>;
+                    }
+                    if (!isToolUIPart(part)) return null;
+                    const name = getToolName(part);
+                    const complete = part.state === 'output-available';
+                    const failed = part.state === 'output-error' || part.state === 'output-denied';
+                    return <div className="tool-progress" key={part.toolCallId}>
+                      <span aria-hidden="true">{failed ? '!' : complete ? '✓' : '↻'}</span>
+                      {toolLabels[name] ?? name} · {failed ? '未完成' : complete ? '已完成' : streaming ? '等待结果' : '没有收到结果'}
+                    </div>;
+                  })}
+                </li>
+              ))}
+            </ol>
+            {!hasReasoning && !streaming && <p className="activity-label activity-note">本轮没有可显示的推理文本。</p>}
+          </details>
+        )}
+        {finalParts.map((part, index) => part.type === 'text' && (
+          <MessageResponse key={index} isAnimating={streaming}>{normalizeMathDelimiters(part.text)}</MessageResponse>
+        ))}
+      </MessageContent>
+    </Message>
+  );
+}

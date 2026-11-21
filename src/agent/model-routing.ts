@@ -81,7 +81,9 @@ const reasoningEfforts = ['none', 'low', 'medium', 'high', 'xhigh', 'max'] as co
 export type ReasoningEffort = typeof reasoningEfforts[number];
 
 export function supportedEfforts(connection: ModelConnection): readonly ReasoningEffort[] {
-  if (connection.profile !== 'openai') return [];
-  if (connection.modelId === 'gpt-6.2-sol') return reasoningEfforts.slice(1);
-  return openAIModels.includes(connection.modelId) ? reasoningEfforts : [];
+  const gatewayPrefix = 'openai/';
+  if (connection.profile === 'relay' || (connection.profile === 'gateway' && !connection.modelId.startsWith(gatewayPrefix))) return [];
+  const modelId = connection.profile === 'gateway' ? connection.modelId.slice(gatewayPrefix.length) : connection.modelId;
+  if (modelId === 'gpt-6.2-sol') return reasoningEfforts.slice(1);
+  return openAIModels.includes(modelId) ? reasoningEfforts : [];
 }

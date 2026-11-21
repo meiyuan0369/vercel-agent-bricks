@@ -17,7 +17,7 @@ const getLocalTime = tool({
   }),
 });
 
-export function createLocalAgent(connection: ModelConnection, projectDirectory: string, effort?: ReasoningEffort) {
+export function createLocalAgent(connection: ModelConnection, projectDirectory: string, effort?: ReasoningEffort, reasoningSummary?: 'auto') {
   return new ToolLoopAgent({
     model: connection.model,
     instructions: [
@@ -28,6 +28,8 @@ export function createLocalAgent(connection: ModelConnection, projectDirectory: 
     ].join('\n'),
     stopWhen: stepCountIs(8),
     tools: { readTextFile: createReadTextFileTool(projectDirectory), getLocalTime },
-    providerOptions: effort === undefined ? undefined : { openai: { reasoningEffort: effort } },
+    providerOptions: effort || reasoningSummary
+      ? { openai: { reasoningEffort: effort, reasoningSummary } }
+      : undefined,
   });
 }

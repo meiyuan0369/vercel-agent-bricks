@@ -1,6 +1,7 @@
 import { APICallError, createAgentUIStreamResponse, RetryError } from 'ai';
 import { createLocalAgent } from '../../../src/agent/local-agent.ts';
-import type { ModelConnection } from '../../../src/agent/model-routing.ts';
+import { supportedEfforts, type ModelConnection } from '../../../src/agent/model-routing.ts';
+import type { ChatMessageMetadata } from '../../chat-message.tsx';
 import { connectChatModel } from '../../chat-models.ts';
 
 export const runtime = 'nodejs';
@@ -9,6 +10,9 @@ function describeModelError(error: unknown, connection: ModelConnection): string
   const cause = RetryError.isInstance(error) ? error.lastError : error;
   if (APICallError.isInstance(cause)) {
     const status = cause.statusCode;
+    if ((status === 400 || status === 403) && /reasoning\.summary|reasoning summar/i.test(cause.message)) {
+      return `模型服务拒绝返回推理摘要（HTTP ${status}）。请检查所选模型的摘要支持和 API 账户权限。`;
+    }
     if (status === 401 || status === 403) return `模型服务拒绝请求（HTTP ${status}）。请检查 API 密钥和访问权限。`;
     if (status === 429) return '模型服务限制请求（HTTP 429）。请检查额度或稍后重试。';
     if (status === 404) return '模型或接口未找到（HTTP 404）。请检查模型 ID 和 API 地址。';
@@ -39,12 +43,26 @@ export async function POST(request: Request) {
     return new Response('当前模型不可用，请检查 .env 的模型和网络配置。', { status: 400 });
   }
 
+  const efforts = supportedEfforts(connection);
+  const requestedEffort = 'effort' in body ? body.effort : undefined;
+  const effort = efforts.find(value => value === requestedEffort);
+  if (requestedEffort !== undefined && effort === undefined) {
+    return new Response('当前模型不支持所选的推理强度。', { status: 400 });
+  }
+  const reasoningSummary = efforts.length > 0 && effort !== 'none' ? 'auto' : undefined;
+  const reasoningSource = reasoningSummary ? 'summary' : 'provider';
+  const startedAt = performance.now();
+
   try {
     return await createAgentUIStreamResponse({
-      agent: createLocalAgent(connection, process.cwd()),
+      agent: createLocalAgent(connection, process.cwd(), effort, reasoningSummary),
       uiMessages: body.messages,
       abortSignal: request.signal,
-      sendReasoning: false,
+      sendReasoning: true,
+      messageMetadata: ({ part }): ChatMessageMetadata | undefined => {
+        if (part.type === 'start') return { reasoningSource };
+        if (part.type === 'finish') return { elapsedMs: performance.now() - startedAt };
+      },
       onError: error => describeModelError(error, connection),
     });
   } catch {

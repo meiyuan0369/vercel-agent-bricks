@@ -1,21 +1,21 @@
 'use client';
 
 import { useChat } from '@ai-sdk/react';
-import { DefaultChatTransport, getToolName, isToolUIPart, type UIMessage } from 'ai';
+import { DefaultChatTransport, isToolUIPart } from 'ai';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { Message, MessageContent, MessageResponse } from '@/components/ai-elements/message';
 import { Shimmer } from '@/components/ai-elements/shimmer';
-import { normalizeMathDelimiters } from '@/lib/normalize-math.ts';
+import type { ReasoningEffort } from '../src/agent/model-routing.ts';
+import { ChatMessage, type ChatUIMessage } from './chat-message.tsx';
 import type { ChatModelOption } from './chat-models.ts';
 
-type Session = { id: string; model: string; messages: UIMessage[]; textHistoryThrough?: string };
+type Session = { id: string; model: string; messages: ChatUIMessage[]; textHistoryThrough?: string; effort?: ReasoningEffort };
 type ChatHistory = { sessions: Session[]; active: string };
 
 const storageKey = 'windows-assistant.chats.v1';
-const chatTransport = new DefaultChatTransport({
+const chatTransport = new DefaultChatTransport<ChatUIMessage>({
   api: '/api/chat',
   prepareSendMessagesRequest({ id, messages, body }) {
-    const { model, textHistoryThrough } = body ?? {};
+    const { model, effort, textHistoryThrough } = body ?? {};
     const switchIndex = messages.findIndex(message => message.id === textHistoryThrough);
     const finishedMessages = messages.map((message, index) => {
       // Older turns carry only portable conversation text when replayed to a new model.
@@ -34,11 +34,10 @@ const chatTransport = new DefaultChatTransport({
           part.state === 'output-available' || part.state === 'output-error'),
       };
     }).filter(message => message.parts.some(part => part.type !== 'step-start'));
-    return { body: { model, id, messages: finishedMessages } };
+    return { body: { model, effort, id, messages: finishedMessages } };
   },
 });
 const prompts = ['现在几点了？', '总结一下项目里的学习agent日志.md', '你能调用哪些本机工具？'];
-const toolLabels: Record<string, string> = { getLocalTime: '读取本机时间', readTextFile: '读取项目文件' };
 
 function newSession(model: string): Session {
   return { id: crypto.randomUUID(), model, messages: [] };
@@ -81,7 +80,7 @@ export function ChatWorkspace({ models }: { models: ChatModelOption[] }) {
     }
   }, [history]);
 
-  const saveMessages = useCallback((id: string, messages: UIMessage[]) => {
+  const saveMessages = useCallback((id: string, messages: ChatUIMessage[]) => {
     setHistory(current => {
       const session = current?.sessions.find(item => item.id === id);
       if (!current || !session || session.messages === messages || (!session.messages.length && !messages.length)) return current;
@@ -103,8 +102,15 @@ export function ChatWorkspace({ models }: { models: ChatModelOption[] }) {
     setHistory(current => current && {
       ...current,
       sessions: current.sessions.map(item => item.id === current.active && item.model !== model
-        ? { ...item, model, textHistoryThrough: item.messages.at(-1)?.id }
+        ? { ...item, model, effort: undefined, textHistoryThrough: item.messages.at(-1)?.id }
         : item),
+    });
+  }
+
+  function changeEffort(effort: ReasoningEffort | undefined) {
+    setHistory(current => current && {
+      ...current,
+      sessions: current.sessions.map(item => item.id === current.active ? { ...item, effort } : item),
     });
   }
 
@@ -135,6 +141,7 @@ export function ChatWorkspace({ models }: { models: ChatModelOption[] }) {
         models={models}
         storageError={storageError}
         changeModel={changeModel}
+        changeEffort={changeEffort}
         saveMessages={saveMessages}
         onBusyChange={setBusy}
       /> : <section className="chat-panel initial-loading" aria-busy="true">正在加载对话…</section>}
@@ -142,15 +149,16 @@ export function ChatWorkspace({ models }: { models: ChatModelOption[] }) {
   );
 }
 
-function ChatPanel({ session, models, storageError, changeModel, saveMessages, onBusyChange }: {
+function ChatPanel({ session, models, storageError, changeModel, changeEffort, saveMessages, onBusyChange }: {
   session: Session;
   models: ChatModelOption[];
   storageError: string;
   changeModel: (model: string) => void;
-  saveMessages: (id: string, messages: UIMessage[]) => void;
+  changeEffort: (effort: ReasoningEffort | undefined) => void;
+  saveMessages: (id: string, messages: ChatUIMessage[]) => void;
   onBusyChange: (busy: boolean) => void;
 }) {
-  const { messages, sendMessage, status, error, stop } = useChat({
+  const { messages, sendMessage, status, error, stop } = useChat<ChatUIMessage>({
     id: session.id,
     messages: session.messages,
     transport: chatTransport,
@@ -159,7 +167,9 @@ function ChatPanel({ session, models, storageError, changeModel, saveMessages, o
   const scrollArea = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
   const busy = status === 'submitted' || status === 'streaming';
-  const modelAvailable = models.some(model => model.id === session.model);
+  const model = models.find(model => model.id === session.model);
+  const efforts = model?.efforts ?? [];
+  const effort = efforts.find(value => value === session.effort);
 
   useEffect(() => {
     onBusyChange(busy);
@@ -172,9 +182,9 @@ function ChatPanel({ session, models, storageError, changeModel, saveMessages, o
   }, [messages, busy]);
 
   function send(text: string) {
-    if (!text.trim() || busy || !modelAvailable) return;
+    if (!text.trim() || busy || !model) return;
     followOutput.current = true;
-    void sendMessage({ text: text.trim() }, { body: { model: session.model, textHistoryThrough: session.textHistoryThrough } });
+    void sendMessage({ text: text.trim() }, { body: { model: model.id, effort, textHistoryThrough: session.textHistoryThrough } });
     setInput('');
   }
 
@@ -187,10 +197,6 @@ function ChatPanel({ session, models, storageError, changeModel, saveMessages, o
     <section className="chat-panel" aria-label="当前对话">
       <header className="chat-header">
         <span className="header-title">{titleFor({ ...session, messages })}</span>
-        <select aria-label="对话模型" title="切换后，下一条请求会把已有对话文本发给选中的模型" value={session.model} disabled={busy || !models.length} onChange={event => changeModel(event.target.value)}>
-          {!modelAvailable && <option value={session.model}>模型未配置或已变更</option>}
-          {models.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
-        </select>
       </header>
 
       <div
@@ -206,12 +212,12 @@ function ChatPanel({ session, models, storageError, changeModel, saveMessages, o
             <span className="empty-mark" aria-hidden="true">✦</span>
             <h1>想做点什么？</h1>
             <div className="suggestions">
-              {prompts.map(prompt => <button key={prompt} onClick={() => send(prompt)} disabled={!modelAvailable}>{prompt}<span aria-hidden="true">↗</span></button>)}
+              {prompts.map(prompt => <button key={prompt} onClick={() => send(prompt)} disabled={!model}>{prompt}<span aria-hidden="true">↗</span></button>)}
             </div>
           </div>
         ) : (
           <div className="message-list">
-            {messages.map(message => <ChatMessage key={message.id} message={message} />)}
+            {messages.map(message => <ChatMessage key={message.id} message={message} streaming={busy && message.id === messages.at(-1)?.id} />)}
             {busy && <div className="chat-progress" role="status"><span aria-hidden="true" /><Shimmer>{status === 'submitted' ? '正在请求模型…' : '正在处理…'}</Shimmer></div>}
           </div>
         )}
@@ -219,7 +225,7 @@ function ChatPanel({ session, models, storageError, changeModel, saveMessages, o
 
       <div className="composer-region">
         {storageError && <p className="chat-notice" role="status">{storageError}</p>}
-        {!modelAvailable && <p className="chat-notice" role="status">请从上方选择可用模型，或检查项目的 .env 配置。</p>}
+        {!model && <p className="chat-notice" role="status">请在输入框下方选择可用模型，或检查项目的 .env 配置。</p>}
         {error && <p className="chat-notice" role="alert">{error.message}</p>}
         <form className="composer" onSubmit={submit}>
           <textarea
@@ -235,37 +241,35 @@ function ChatPanel({ session, models, storageError, changeModel, saveMessages, o
             }}
           />
           <div className="composer-actions">
-            <span>Enter 发送 · Shift + Enter 换行</span>
-            {busy ? <button type="button" className="send" onClick={() => void stop()}>停止</button> :
-              <button type="submit" className="send" disabled={!modelAvailable || !input.trim()}>发送 <span aria-hidden="true">↑</span></button>}
+            <span className="composer-shortcut">Enter 发送 · Shift + Enter 换行</span>
+            <div className="composer-controls">
+              <select
+                className="model-select"
+                aria-label="对话模型"
+                title="切换后，下一条请求会把已有对话文本发给选中的模型"
+                value={session.model}
+                disabled={busy || !models.length}
+                onChange={event => changeModel(event.target.value)}
+              >
+                {!model && <option value={session.model}>选择模型</option>}
+                {models.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+              </select>
+              <select
+                aria-label="推理强度"
+                title={efforts.length ? '选择下一轮的推理强度' : '此模型线路没有配置可调的推理强度'}
+                value={effort ?? ''}
+                disabled={busy || !efforts.length}
+                onChange={event => changeEffort(efforts.find(value => value === event.target.value))}
+              >
+                <option value="">{efforts.length ? '默认强度' : '强度不可调'}</option>
+                {efforts.map(value => <option key={value} value={value}>强度 · {value}</option>)}
+              </select>
+              {busy ? <button type="button" className="send" onClick={() => void stop()}>停止</button> :
+                <button type="submit" className="send" disabled={!model || !input.trim()}>发送 <span aria-hidden="true">↑</span></button>}
+            </div>
           </div>
         </form>
       </div>
     </section>
-  );
-}
-
-function ChatMessage({ message }: { message: UIMessage }) {
-  if (!message.parts.some(part => part.type === 'text' || isToolUIPart(part))) return null;
-  return (
-    <Message from={message.role} className="chat-message">
-      <span className="message-label">{message.role === 'user' ? '你' : '助手'}</span>
-      <MessageContent className="chat-message-content">
-        {message.parts.map((part, index) => {
-          if (part.type === 'text') {
-            return message.role === 'user'
-              ? <p key={index} className="user-text">{part.text}</p>
-              : <MessageResponse key={index}>{normalizeMathDelimiters(part.text)}</MessageResponse>;
-          }
-          if (!isToolUIPart(part)) return null;
-          const name = getToolName(part);
-          const complete = part.state === 'output-available';
-          const failed = part.state === 'output-error' || part.state === 'output-denied';
-          return <div className="tool-progress" key={part.toolCallId}>
-            <span aria-hidden="true">{failed ? '!' : complete ? '✓' : '↻'}</span>{toolLabels[name] ?? name} · {failed ? '未完成' : complete ? '已完成' : '等待结果'}
-          </div>;
-        })}
-      </MessageContent>
-    </Message>
   );
 }

@@ -1,7 +1,7 @@
 import { Agent, fetch as undiciFetch, ProxyAgent } from 'undici';
-import { connectModel, isModelProfile, modelChoices, profileLabels, type ModelConnection } from '../src/agent/model-routing.ts';
+import { connectModel, isModelProfile, modelChoices, profileLabels, supportedEfforts, type ModelConnection, type ReasoningEffort } from '../src/agent/model-routing.ts';
 
-export type ChatModelOption = { id: string; label: string };
+export type ChatModelOption = { id: string; label: string; efforts: readonly ReasoningEffort[] };
 
 const proxyAgents = new Map<string, ProxyAgent>();
 const directAgent = new Agent();
@@ -31,6 +31,7 @@ function modelOption(connection: ModelConnection, source: string): ChatModelOpti
   return {
     id: `${source}/${connection.profile}/${connection.modelId}`,
     label: `${profileLabels[connection.profile]} · ${connection.modelId}`,
+    efforts: supportedEfforts(connection),
   };
 }
 

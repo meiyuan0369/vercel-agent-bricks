@@ -10,6 +10,7 @@
 - 2026-11-21：接入 `useChat` 和 AI Elements，在 Windows 本机网页显示流式消息和工具进度。用模拟模型验证刷新后恢复会话，以及后续请求带上历史。
 - 2026-11-21：发现公式显示为源码。恢复官方 Message 组件，接入数学插件与 KaTeX 样式，在显示层适配 GPT 的 LaTeX 分隔符，并整理项目目录。
 - 2026-11-21：网页支持同一会话内切换模型。用模拟回复验证切换与刷新后，下一条请求仍带上此前的对话原文。
+- 2026-11-21：在网页中接入模型推理摘要和 Agent 步骤，模型与推理强度移至发送按钮旁。实测 Terra 的 Responses API 可返回摘要，模拟中转站验证两步工具循环。
 
 # 项目结构
 
@@ -22,9 +23,10 @@ vercel-ai-sdk-cli/
 ├── app/                              Next.js 网页和本机 API
 │   ├── api/
 │   │   └── chat/
-│   │       └── route.ts              [AI 编写] 接收聊天请求，用官方 createAgentUIStreamResponse 返回流式响应
-│   ├── chat-models.ts                [AI 编写] 提供网页模型选项，分别配置官方线路和中转站的代理
-│   ├── chat-workspace.tsx            [AI 编写] 使用官方 useChat，管理会话、模型切换、消息、工具进度和浏览器历史
+│   │       └── route.ts              [AI 编写] 验证模型与推理强度，用官方 createAgentUIStreamResponse 返回消息和执行事件
+│   ├── chat-message.tsx              [AI 编写] 用官方 Message 渲染回复，展示可展开的模型调用、工具进度、推理文本和用时
+│   ├── chat-models.ts                [AI 编写] 提供网页模型和强度选项，分别配置官方线路和中转站的代理
+│   ├── chat-workspace.tsx            [AI 编写] 使用官方 useChat，管理会话、模型切换、底部输入控件和浏览器历史
 │   ├── globals.css                   [AI 编写] 页面样式与 Streamdown 插件的 Tailwind 扫描配置
 │   ├── layout.tsx                    [AI 编写] 页面外层、页面标题和 KaTeX 样式导入
 │   └── page.tsx                      [AI 编写] 网页入口，读取本机模型配置并加载聊天界面
