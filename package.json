@@ -8,17 +8,33 @@
   },
   "scripts": {
     "chat": "node --env-file-if-exists=.env chat.ts",
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "ui": "next dev --hostname 127.0.0.1 --port 3000",
+    "typecheck:ui": "tsc --project tsconfig.ui.json"
   },
   "dependencies": {
     "@ai-sdk/gateway": "4.0.150",
     "@ai-sdk/openai": "4.0.121",
     "@ai-sdk/openai-compatible": "3.0.93",
-    "ai": "7.0.177"
+    "@ai-sdk/react": "4.0.181",
+    "@streamdown/cjk": "1.0.5",
+    "ai": "7.0.177",
+    "clsx": "2.1.1",
+    "motion": "14.14.0",
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "streamdown": "2.8.0",
+    "tailwind-merge": "3.7.1",
+    "undici": "8.13.1"
   },
   "devDependencies": {
+    "@tailwindcss/postcss": "4.3.5",
     "@types/json-schema": "7.0.15",
     "@types/node": "24.19.2",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "tailwindcss": "4.3.5",
     "typescript": "6.0.3"
   }
 }

@@ -1,0 +1,53 @@
+import { APICallError, createAgentUIStreamResponse, RetryError } from 'ai';
+import { createLocalAgent } from '../../../local-agent.ts';
+import type { ModelConnection } from '../../../model-routing.ts';
+import { connectChatModel } from '../../chat-models.ts';
+
+export const runtime = 'nodejs';
+
+function describeModelError(error: unknown, connection: ModelConnection): string {
+  const cause = RetryError.isInstance(error) ? error.lastError : error;
+  if (APICallError.isInstance(cause)) {
+    const status = cause.statusCode;
+    if (status === 401 || status === 403) return `模型服务拒绝请求（HTTP ${status}）。请检查 API 密钥和访问权限。`;
+    if (status === 429) return '模型服务限制请求（HTTP 429）。请检查额度或稍后重试。';
+    if (status === 404) return '模型或接口未找到（HTTP 404）。请检查模型 ID 和 API 地址。';
+    if (status !== undefined) return `模型服务返回 HTTP ${status}。请检查模型、API 地址或服务状态。`;
+    return connection.proxy?.trim()
+      ? '未通过配置的代理连接到模型服务。请检查代理是否运行及代理地址。'
+      : '未能直连模型服务。请检查 API 地址和网络；官方线路使用 .env 中的 HTTPS_PROXY。';
+  }
+  return '模型请求未完成，请重试。';
+}
+
+export async function POST(request: Request) {
+  const host = request.headers.get('host');
+  if (!host || !/^127\.0\.0\.1:\d+$/.test(host) || request.headers.get('origin') !== `http://${host}`) {
+    return new Response('请从本机助手页面发送请求。', { status: 403 });
+  }
+
+  const body: unknown = await request.json().catch(() => null);
+  if (!body || typeof body !== 'object' || !('model' in body) || typeof body.model !== 'string' ||
+      !('messages' in body) || !Array.isArray(body.messages) || body.messages.at(-1)?.role !== 'user') {
+    return new Response('消息或模型配置无效。', { status: 400 });
+  }
+
+  let connection;
+  try {
+    connection = connectChatModel(body.model);
+  } catch {
+    return new Response('当前模型不可用，请检查 .env 的模型和网络配置。', { status: 400 });
+  }
+
+  try {
+    return await createAgentUIStreamResponse({
+      agent: createLocalAgent(connection, process.cwd()),
+      uiMessages: body.messages,
+      abortSignal: request.signal,
+      sendReasoning: false,
+      onError: error => describeModelError(error, connection),
+    });
+  } catch {
+    return new Response('无法发送这组消息，请新建对话后重试。', { status: 400 });
+  }
+}

@@ -30,13 +30,18 @@ export function isModelProfile(value: string): value is ModelProfile {
   return Object.hasOwn(modelChoices, value);
 }
 
-export function connectModel(profile?: ModelProfile, selectedModelId?: string): ModelConnection {
+export function connectModel(
+  profile?: ModelProfile,
+  selectedModelId?: string,
+  fetchForProxy?: (proxy: string | undefined) => typeof fetch | undefined,
+): ModelConnection {
   if (profile === 'gateway') {
     const apiKey = process.env.AI_GATEWAY_API_KEY?.trim();
     if (!apiKey) throw new Error('请在 .env 中填写 AI_GATEWAY_API_KEY。');
 
     const modelId = selectedModelId ?? (process.env.AI_GATEWAY_MODEL?.trim() || modelChoices.gateway[0]);
-    return { profile, modelId, model: createGateway({ apiKey })(modelId), proxy: process.env.HTTPS_PROXY };
+    const proxy = process.env.HTTPS_PROXY;
+    return { profile, modelId, model: createGateway({ apiKey, fetch: fetchForProxy?.(proxy) })(modelId), proxy };
   }
 
   const prefix = profile === 'relay' ? 'RELAY' : 'LLM';
@@ -58,15 +63,17 @@ export function connectModel(profile?: ModelProfile, selectedModelId?: string): 
     throw new Error('连接模式与 API 地址不匹配。openai 用于官方 API，relay 用于中转站。');
   }
 
+  const proxy = prefix === 'RELAY' ? process.env.RELAY_HTTPS_PROXY : process.env.HTTPS_PROXY;
+  const providerOptions = { apiKey, baseURL, fetch: fetchForProxy?.(proxy) };
   const model = official
-    ? createOpenAI({ apiKey, baseURL }).responses(modelId)
-    : createOpenAICompatible({ name: 'configured-provider', apiKey, baseURL }).chatModel(modelId);
+    ? createOpenAI(providerOptions).responses(modelId)
+    : createOpenAICompatible({ name: 'configured-provider', ...providerOptions }).chatModel(modelId);
 
   return {
     profile: official ? 'openai' : 'relay',
     modelId,
     model,
-    proxy: prefix === 'RELAY' ? process.env.RELAY_HTTPS_PROXY : process.env.HTTPS_PROXY,
+    proxy,
   };
 }
 
