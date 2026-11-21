@@ -11,6 +11,7 @@
 - 2026-11-21：发现公式显示为源码。恢复官方 Message 组件，接入数学插件与 KaTeX 样式，在显示层适配 GPT 的 LaTeX 分隔符，并整理项目目录。
 - 2026-11-21：网页支持同一会话内切换模型。用模拟回复验证切换与刷新后，下一条请求仍带上此前的对话原文。
 - 2026-11-21：在网页中接入模型推理摘要和 Agent 步骤，模型与推理强度移至发送按钮旁。实测 Terra 的 Responses API 可返回摘要，模拟中转站验证两步工具循环。
+- 2026-11-21：注册 `webSearch`，用 Tavily 官方 Search API 为网页和 CLI 增加联网搜索。通过本机聊天路由实测返回 5 条来源。
 
 # 项目结构
 
@@ -46,9 +47,10 @@ vercel-ai-sdk-cli/
 │   └── utils.ts                      [AI 编写] 合并样式类名，供官方 UI 组件使用
 ├── src/                              共享 Agent 与终端入口
 │   ├── agent/
-│   │   ├── local-agent.ts            [AI 编写] 用官方 ToolLoopAgent 装配提示词、本机时间和读文件工具，供网页与 CLI 共用
+│   │   ├── local-agent.ts            [AI 编写] 用官方 ToolLoopAgent 装配提示词和工具，供网页与 CLI 共用
 │   │   ├── model-routing.ts          [AI 编写] 用官方适配器连接 OpenAI、中转站和 AI Gateway，配置推理强度
-│   │   └── read-text-file.ts         [AI 编写] 注册受项目路径和文件大小限制的文本读取工具
+│   │   ├── read-text-file.ts         [AI 编写] 注册受项目路径和文件大小限制的文本读取工具
+│   │   └── web-search.ts             [AI 编写] 用官方 Tavily Search API 搜索公开网页，返回标题、链接和片段
 │   └── cli/
 │       └── chat.ts                   [AI 编写] npm run chat 入口，支持终端对话、模型切换、推理强度和流式输出
 ├── .env                              [本机配置] API 地址、密钥和代理，密钥由用户填写

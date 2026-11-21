@@ -7,7 +7,7 @@ import { normalizeMathDelimiters } from '@/lib/normalize-math.ts';
 export type ChatMessageMetadata = { reasoningSource?: 'summary' | 'provider'; elapsedMs?: number };
 export type ChatUIMessage = UIMessage<ChatMessageMetadata>;
 
-const toolLabels: Record<string, string> = { getLocalTime: '读取本机时间', readTextFile: '读取项目文件' };
+const toolLabels: Record<string, string> = { getLocalTime: '读取本机时间', readTextFile: '读取项目文件', webSearch: '搜索网页' };
 
 function elapsedLabel(elapsedMs: number): string {
   const seconds = Math.floor(elapsedMs / 1_000);
