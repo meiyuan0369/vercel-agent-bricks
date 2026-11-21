@@ -1,27 +1,44 @@
 import type { ModelMessage } from 'ai';
+import { resolve } from 'node:path';
 import { createLocalAgent } from '../agent/local-agent.ts';
 import { connectModel } from '../agent/model-routing.ts';
 import { fetchForProxy } from '../agent/model-transport.ts';
 import { createWeixinChannel } from './channel.ts';
-import { loadCredentials, projectDirectory } from './credentials.ts';
+import { getWeixinProfile, loadCredentials, projectDirectory } from './credentials.ts';
+import { loadWeixinHistory, saveWeixinHistory } from './history.ts';
 
 try {
-  const credentials = await loadCredentials();
+  const profile = getWeixinProfile(process.argv.slice(2));
+  const label = profile.alias ?? '个人账号';
+  const credentials = await loadCredentials(profile);
+  const historyPath = resolve(profile.directory, 'history.json');
+  const turns = await loadWeixinHistory(historyPath, credentials.ownerId);
+  const history = turns.flatMap<ModelMessage>(({ user, assistant }) => [
+    { role: 'user', content: user },
+    { role: 'assistant', content: assistant },
+  ]);
   const connection = connectModel(undefined, undefined, fetchForProxy);
-  const agent = createLocalAgent(connection, projectDirectory);
-  const history: ModelMessage[] = [];
+  const agent = createLocalAgent(connection, profile.alias ? undefined : projectDirectory);
   const bot = createWeixinChannel(credentials, async text => {
     const userMessage: ModelMessage = { role: 'user', content: text };
     const result = await agent.generate({
       messages: [...history, userMessage],
       abortSignal: AbortSignal.timeout(55_000),
     });
+    const reply = result.text.trim() || '模型本轮没有返回文字。';
     history.push(userMessage, ...result.response.messages);
-    return result.text.trim() || '模型本轮没有返回文字。';
+    turns.push({ user: text, assistant: reply });
+    try {
+      await saveWeixinHistory(historyPath, credentials.ownerId, turns);
+    } catch (error) {
+      console.error('微信历史写入失败。', error);
+      return `${reply}\n\n（本轮对话暂未写入电脑上的历史文件。）`;
+    }
+    return reply;
   });
 
   await bot.initialize();
-  console.log(`微信监听已启动。可在 ClawBot 会话里发 /ping 或问题。模型 ${connection.modelId}。`);
+  console.log(`[${label}] 微信监听已启动，载入 ${turns.length} 轮对话。可在 ClawBot 会话里发 /ping 或问题。模型 ${connection.modelId}。`);
   const stop = () => { void bot.shutdown(); };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);

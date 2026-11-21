@@ -13,12 +13,16 @@
 - 2026-11-21：在网页中接入模型推理摘要和 Agent 步骤，模型与推理强度移至发送按钮旁。实测 Terra 的 Responses API 可返回摘要，模拟中转站验证两步工具循环。
 - 2026-11-21：注册 `webSearch`，用 Tavily 官方 Search API 为网页和 CLI 增加联网搜索。通过本机聊天路由实测返回 5 条来源。
 - 2026-11-21：增加个人微信 iLink 入口，复用同一个本机 Agent。已模拟验证扫码账号限定、微信收发与 Agent 回复。
+- 2026-11-21：微信对话原文写入本机 JSON，重启监听时载入并延续上下文。
+- 2026-11-21：微信入口支持好友按别名独立扫码和监听，各自保存凭据和对话，好友入口只开放公共工具。
 
 # 项目结构
 
 日常使用 `npm run ui`，由一个 Next.js 进程在 `127.0.0.1:3000` 提供网页和同源 `/api/chat`。Agent 在处理请求时由后端创建，网页和 Agent 之间无需再启动单独的服务。`npm run chat` 保留为独立的终端入口，可用来学习 `agent.stream()`、验证模型连接和排查工具问题。
 
-微信首次使用时运行 `npm run weixin:login` 并扫码，之后用 `npm run weixin` 启动本机监听。微信会话中的 `/ping` 用于验证连接，普通文字交给共享 Agent。微信对话历史存在监听进程内存中。
+微信首次使用时运行 `npm run weixin:login` 并扫码，之后用 `npm run weixin` 启动本机监听。微信会话中的 `/ping` 用于验证连接，普通文字交给共享 Agent。每轮用户和助手的原文写入 `.weixin/history.json`，监听重启后载入。
+
+为好友绑定时运行 `npm run weixin:login -- friend-1`，把终端显示的临时二维码交给对应好友。扫码确认后在独立终端运行 `npm run weixin -- friend-1`。每位好友使用不同别名，各监听进程只处理对应扫码账号的私聊。好友可用时间和公开搜索工具。
 
 接入 Vercel 组件时保留官方源码和能力。发现兼容问题或功能短板后，先确认需要修改的范围。项目自己的接线和适配置于独立文件。
 
@@ -50,7 +54,7 @@ vercel-ai-sdk-cli/
 │   └── utils.ts                      [AI 编写] 合并样式类名，供官方 UI 组件使用
 ├── src/                              共享 Agent、终端与微信入口
 │   ├── agent/
-│   │   ├── local-agent.ts            [AI 编写] 用官方 ToolLoopAgent 装配提示词和工具，供网页与 CLI 共用
+│   │   ├── local-agent.ts            [AI 编写] 装配官方 ToolLoopAgent，微信好友入口使用公共工具
 │   │   ├── model-routing.ts          [AI 编写] 用官方适配器连接 OpenAI、中转站和 AI Gateway，配置推理强度
 │   │   ├── model-transport.ts        [AI 编写] 为模型请求提供直连或指定代理的网络连接
 │   │   ├── read-text-file.ts         [AI 编写] 注册受项目路径和文件大小限制的文本读取工具
@@ -59,11 +63,18 @@ vercel-ai-sdk-cli/
 │   │   └── chat.ts                   [AI 编写] npm run chat 入口，支持终端对话、模型切换、推理强度和流式输出
 │   └── weixin/
 │       ├── channel.ts                [AI 编写] 用 Vercel Chat SDK 和社区微信适配器接收绑定账号的私聊并回复
-│       ├── credentials.ts            [AI 编写] 读写本机凭据并验证扫码账号和服务地址
-│       ├── login.ts                  [AI 编写] 用社区适配器扫码登录，生成临时二维码并保存凭据
-│       ├── run.ts                    [AI 编写] 启动微信监听，复用现有 Agent 和模型配置
+│       ├── credentials.ts            [AI 编写] 按别名隔离凭据，验证扫码账号并阻止账号重复绑定
+│       ├── history.ts                [AI 编写] 读写微信对话 JSON，校验绑定账号
+│       ├── login.ts                  [AI 编写] 为个人账号或指定好友生成临时二维码并保存凭据
+│       ├── run.ts                    [AI 编写] 启动指定微信账号的监听，载入独立对话历史
 │       └── transport.ts              [AI 编写] 限定 iLink 请求目标，独立于模型线路配置网络
-├── .weixin/                           [本机生成] 微信凭据及扫码时的临时二维码，已加入 Git 忽略规则
+├── .weixin/                           [本机生成] 微信本地数据，已加入 Git 忽略规则
+│   ├── credentials.json              [扫码生成] 个人微信绑定凭据
+│   ├── history.json                  [收到普通消息并生成回复后创建] 个人微信对话原文
+│   └── accounts/
+│       └── account-friend-1/          [示例] 一位好友的本地目录
+│           ├── credentials.json      [扫码生成] 好友微信绑定凭据
+│           └── history.json          [收到普通消息并生成回复后创建] 好友微信对话原文
 ├── .env                              [本机配置] API 地址、密钥和代理，密钥由用户填写
 ├── .gitignore                        [项目配置] 定义密钥、依赖和生成文件的 Git 忽略规则
 ├── next-env.d.ts                     [Next.js 生成] 网页的框架类型声明
