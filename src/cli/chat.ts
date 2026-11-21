@@ -1,8 +1,11 @@
 import * as http from 'node:http';
+import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { APICallError, RetryError, type ModelMessage } from 'ai';
-import { connectModel, isModelProfile, modelChoices, profileLabels, supportedEfforts, type ModelConnection, type ReasoningEffort } from './model-routing.ts';
-import { createLocalAgent, localPlatform } from './local-agent.ts';
+import { connectModel, isModelProfile, modelChoices, profileLabels, supportedEfforts, type ModelConnection, type ReasoningEffort } from '../agent/model-routing.ts';
+import { createLocalAgent, localPlatform } from '../agent/local-agent.ts';
+
+const projectDirectory = resolve(import.meta.dirname, '../..');
 
 const profile = process.argv[2];
 if (profile !== undefined && !isModelProfile(profile)) {
@@ -23,7 +26,7 @@ function applyProxy(value: string | undefined) {
 }
 
 function createAgent(connection: ModelConnection, effort?: ReasoningEffort) {
-  return createLocalAgent(connection, import.meta.dirname, effort);
+  return createLocalAgent(connection, projectDirectory, effort);
 }
 
 let connection: ModelConnection;

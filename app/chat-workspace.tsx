@@ -5,6 +5,7 @@ import { DefaultChatTransport, getToolName, isToolUIPart, type UIMessage } from 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Message, MessageContent, MessageResponse } from '@/components/ai-elements/message';
 import { Shimmer } from '@/components/ai-elements/shimmer';
+import { normalizeMathDelimiters } from '@/lib/normalize-math.ts';
 import type { ChatModelOption } from './chat-models.ts';
 
 type Session = { id: string; model: string; messages: UIMessage[] };
@@ -239,7 +240,7 @@ function ChatMessage({ message }: { message: UIMessage }) {
           if (part.type === 'text') {
             return message.role === 'user'
               ? <p key={index} className="user-text">{part.text}</p>
-              : <MessageResponse key={index}>{part.text}</MessageResponse>;
+              : <MessageResponse key={index}>{normalizeMathDelimiters(part.text)}</MessageResponse>;
           }
           if (!isToolUIPart(part)) return null;
           const name = getToolName(part);

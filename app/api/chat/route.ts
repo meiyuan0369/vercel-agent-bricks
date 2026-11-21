@@ -1,6 +1,6 @@
 import { APICallError, createAgentUIStreamResponse, RetryError } from 'ai';
-import { createLocalAgent } from '../../../local-agent.ts';
-import type { ModelConnection } from '../../../model-routing.ts';
+import { createLocalAgent } from '../../../src/agent/local-agent.ts';
+import type { ModelConnection } from '../../../src/agent/model-routing.ts';
 import { connectChatModel } from '../../chat-models.ts';
 
 export const runtime = 'nodejs';

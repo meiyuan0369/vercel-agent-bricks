@@ -7,7 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "chat": "node --env-file-if-exists=.env chat.ts",
+    "chat": "node --env-file-if-exists=.env src/cli/chat.ts",
     "typecheck": "tsc",
     "ui": "next dev --hostname 127.0.0.1 --port 3000",
     "typecheck:ui": "tsc --project tsconfig.ui.json"
@@ -18,10 +18,17 @@
     "@ai-sdk/openai-compatible": "3.0.93",
     "@ai-sdk/react": "4.0.181",
     "@streamdown/cjk": "1.0.5",
+    "@streamdown/code": "2.0.1",
+    "@streamdown/math": "1.0.4",
+    "@streamdown/mermaid": "1.0.4",
     "ai": "7.0.177",
+    "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
+    "katex": "0.16.47",
+    "lucide-react": "1.77.0",
     "motion": "14.14.0",
     "next": "16.4.6",
+    "radix-ui": "1.8.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "streamdown": "2.8.0",

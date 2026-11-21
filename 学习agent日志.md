@@ -8,3 +8,57 @@
 - 2026-11-20：接入 AI Gateway SDK，增加 `/models`、`/use` 和 `/effort`。模拟验证三条路由，实测 Luna 以 `low` 返回结果。内网中转站的真实 HTTP 请求超时，Gateway 待配置密钥。
 - 2026-11-21：验证 CLI 切模型会清空内存历史。学习应用侧保存与服务端 ID 续接的区别，以及长会话的摘要、按需检索和前缀 KV 缓存。
 - 2026-11-21：接入 `useChat` 和 AI Elements，在 Windows 本机网页显示流式消息和工具进度。用模拟模型验证刷新后恢复会话，以及后续请求带上历史。
+- 2026-11-21：发现公式显示为源码。恢复官方 Message 组件，接入数学插件与 KaTeX 样式，在显示层适配 GPT 的 LaTeX 分隔符，并整理项目目录。
+
+# 项目结构
+
+日常使用 `npm run ui`，由一个 Next.js 进程在 `127.0.0.1:3000` 提供网页和同源 `/api/chat`。Agent 在处理请求时由后端创建，网页和 Agent 之间无需再启动单独的服务。`npm run chat` 保留为独立的终端入口，可用来学习 `agent.stream()`、验证模型连接和排查工具问题。
+
+接入 Vercel 组件时保留官方源码和能力。发现兼容问题或功能短板后，先确认需要修改的范围。项目自己的接线和适配置于独立文件。
+
+```text
+vercel-ai-sdk-cli/
+├── app/                              Next.js 网页和本机 API
+│   ├── api/
+│   │   └── chat/
+│   │       └── route.ts              [AI 编写] 接收聊天请求，用官方 createAgentUIStreamResponse 返回流式响应
+│   ├── chat-models.ts                [AI 编写] 提供网页模型选项，分别配置官方线路和中转站的代理
+│   ├── chat-workspace.tsx            [AI 编写] 使用官方 useChat，管理会话列表、消息、工具进度和浏览器历史
+│   ├── globals.css                   [AI 编写] 页面样式与 Streamdown 插件的 Tailwind 扫描配置
+│   ├── layout.tsx                    [AI 编写] 页面外层、页面标题和 KaTeX 样式导入
+│   └── page.tsx                      [AI 编写] 网页入口，读取本机模型配置并加载聊天界面
+├── components/                       从官方注册表取得的 UI 组件
+│   ├── ai-elements/
+│   │   ├── LICENSE                   [Vercel 官方] AI Elements 的 Apache-2.0 许可证
+│   │   ├── message.tsx               [Vercel 官方] 渲染聊天消息、Markdown 和公式。
+│   │   └── shimmer.tsx               [Vercel 官方] 等待与生成进度动画。AI 只添加了来源注释
+│   └── ui/
+│       ├── LICENSE                   [shadcn/ui 官方] UI 组件的许可证
+│       ├── button-group.tsx          [shadcn/ui 官方] 为消息组件提供按钮组
+│       ├── button.tsx                [shadcn/ui 官方] 为消息组件提供按钮
+│       ├── separator.tsx             [shadcn/ui 官方] 为按钮组提供分隔线
+│       └── tooltip.tsx               [shadcn/ui 官方] 为消息操作提供提示
+├── lib/                              应用内的辅助代码
+│   ├── normalize-math.ts             [AI 编写] 显示时适配 GPT 的 LaTeX 分隔符，保留消息原文
+│   └── utils.ts                      [AI 编写] 合并样式类名，供官方 UI 组件使用
+├── src/                              共享 Agent 与终端入口
+│   ├── agent/
+│   │   ├── local-agent.ts            [AI 编写] 用官方 ToolLoopAgent 装配提示词、本机时间和读文件工具，供网页与 CLI 共用
+│   │   ├── model-routing.ts          [AI 编写] 用官方适配器连接 OpenAI、中转站和 AI Gateway，配置推理强度
+│   │   └── read-text-file.ts         [AI 编写] 注册受项目路径和文件大小限制的文本读取工具
+│   └── cli/
+│       └── chat.ts                   [AI 编写] npm run chat 入口，支持终端对话、模型切换、推理强度和流式输出
+├── .env                              [本机配置] API 地址、密钥和代理，密钥由用户填写
+├── .gitignore                        [项目配置] 定义密钥、依赖和生成文件的 Git 忽略规则
+├── next-env.d.ts                     [Next.js 生成] 网页的框架类型声明
+├── next.config.ts                    [AI 编写] Next.js 运行配置及网页 TypeScript 配置入口
+├── package-lock.json                 [npm 生成] 记录安装的依赖版本
+├── package.json                      [项目配置] 声明依赖及 npm run ui、npm run chat 等命令
+├── postcss.config.mjs                [AI 编写] 配置 Tailwind CSS 的 PostCSS 插件
+├── tsconfig.json                     [AI 编写] CLI 的 TypeScript 检查配置
+├── tsconfig.ui.json                  [AI 编写] 网页的 TypeScript 检查配置及官方组件的导入别名
+├── 学习agent日志.md                  [项目文档] 记录学习节点、项目结构与源码来源
+├── .git/                             [Git 生成] 版本库内部数据
+├── .next/                            [Next.js 生成] 网页编译产物、缓存与生成类型
+└── node_modules/                     [npm 安装] Vercel AI SDK、React Hook、模型适配器、Streamdown 插件和 KaTeX 等依赖
+```

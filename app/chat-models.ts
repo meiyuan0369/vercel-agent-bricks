@@ -1,5 +1,5 @@
 import { Agent, fetch as undiciFetch, ProxyAgent } from 'undici';
-import { connectModel, isModelProfile, modelChoices, profileLabels, type ModelConnection } from '../model-routing.ts';
+import { connectModel, isModelProfile, modelChoices, profileLabels, type ModelConnection } from '../src/agent/model-routing.ts';
 
 export type ChatModelOption = { id: string; label: string };
 
