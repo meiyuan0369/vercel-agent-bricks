@@ -1,5 +1,5 @@
 import { APICallError, createAgentUIStreamResponse, RetryError } from 'ai';
-import { createBashWorkspace } from '../../../src/agent/bash-workspace.ts';
+import { createWorkerBashWorkspace } from '../../../src/agent/bash-worker-workspace.ts';
 import { createLocalAgent } from '../../../src/agent/local-agent.ts';
 import { supportedEfforts, type ModelConnection } from '../../../src/agent/model-routing.ts';
 import type { ChatMessageMetadata } from '../../chat-message.tsx';
@@ -54,10 +54,11 @@ export async function POST(request: Request) {
   const reasoningSource = reasoningSummary ? 'summary' : 'provider';
   const startedAt = performance.now();
 
+  let workspace: Awaited<ReturnType<typeof createWorkerBashWorkspace>> | undefined;
   try {
-    const bashWorkspace = await createBashWorkspace();
-    return await createAgentUIStreamResponse({
-      agent: createLocalAgent(connection, process.cwd(), effort, reasoningSummary, bashWorkspace),
+    workspace = await createWorkerBashWorkspace(request.signal);
+    const response = await createAgentUIStreamResponse({
+      agent: createLocalAgent(connection, process.cwd(), effort, reasoningSummary, workspace.tools),
       uiMessages: body.messages,
       abortSignal: request.signal,
       sendReasoning: true,
@@ -67,7 +68,35 @@ export async function POST(request: Request) {
       },
       onError: error => describeModelError(error, connection),
     });
+    if (!response.body) {
+      workspace.dispose();
+      return response;
+    }
+    const reader = response.body.getReader();
+    const { dispose } = workspace;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const chunk = await reader.read();
+          if (chunk.done) {
+            dispose();
+            controller.close();
+          } else {
+            controller.enqueue(chunk.value);
+          }
+        } catch (error) {
+          dispose();
+          controller.error(error);
+        }
+      },
+      async cancel(reason) {
+        dispose();
+        await reader.cancel(reason);
+      },
+    });
+    return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
   } catch {
+    workspace?.dispose();
     return new Response('无法发送这组消息，请新建对话后重试。', { status: 400 });
   }
 }
