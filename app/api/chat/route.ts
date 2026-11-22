@@ -1,4 +1,5 @@
 import { APICallError, createAgentUIStreamResponse, RetryError } from 'ai';
+import { createBashWorkspace } from '../../../src/agent/bash-workspace.ts';
 import { createLocalAgent } from '../../../src/agent/local-agent.ts';
 import { supportedEfforts, type ModelConnection } from '../../../src/agent/model-routing.ts';
 import type { ChatMessageMetadata } from '../../chat-message.tsx';
@@ -54,8 +55,9 @@ export async function POST(request: Request) {
   const startedAt = performance.now();
 
   try {
+    const bashWorkspace = await createBashWorkspace();
     return await createAgentUIStreamResponse({
-      agent: createLocalAgent(connection, process.cwd(), effort, reasoningSummary),
+      agent: createLocalAgent(connection, process.cwd(), effort, reasoningSummary, bashWorkspace),
       uiMessages: body.messages,
       abortSignal: request.signal,
       sendReasoning: true,

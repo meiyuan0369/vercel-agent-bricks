@@ -1,5 +1,6 @@
 import type { ModelMessage } from 'ai';
 import { resolve } from 'node:path';
+import { createBashWorkspace } from '../agent/bash-workspace.ts';
 import { createLocalAgent } from '../agent/local-agent.ts';
 import { connectModel } from '../agent/model-routing.ts';
 import { fetchForProxy } from '../agent/model-transport.ts';
@@ -18,7 +19,9 @@ try {
     { role: 'assistant', content: assistant },
   ]);
   const connection = connectModel(undefined, undefined, fetchForProxy);
-  const agent = createLocalAgent(connection, profile.alias ? undefined : projectDirectory);
+  const personalProject = profile.alias ? undefined : projectDirectory;
+  const bashWorkspace = personalProject ? await createBashWorkspace() : undefined;
+  const agent = createLocalAgent(connection, personalProject, undefined, undefined, bashWorkspace);
   const bot = createWeixinChannel(credentials, async text => {
     const userMessage: ModelMessage = { role: 'user', content: text };
     const result = await agent.generate({

@@ -2,6 +2,7 @@ import * as http from 'node:http';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { APICallError, RetryError, type ModelMessage } from 'ai';
+import { createBashWorkspace, type BashWorkspace } from '../agent/bash-workspace.ts';
 import { connectModel, isModelProfile, modelChoices, profileLabels, supportedEfforts, type ModelConnection, type ReasoningEffort } from '../agent/model-routing.ts';
 import { createLocalAgent, localPlatform } from '../agent/local-agent.ts';
 
@@ -25,22 +26,24 @@ function applyProxy(value: string | undefined) {
     : undefined;
 }
 
-function createAgent(connection: ModelConnection, effort?: ReasoningEffort) {
-  return createLocalAgent(connection, projectDirectory, effort);
+function createAgent(connection: ModelConnection, bashWorkspace: BashWorkspace, effort?: ReasoningEffort) {
+  return createLocalAgent(connection, projectDirectory, effort, undefined, bashWorkspace);
 }
 
 let connection: ModelConnection;
+let bashWorkspace: BashWorkspace;
 try {
   connection = connectModel(profile);
   applyProxy(connection.proxy);
+  bashWorkspace = await createBashWorkspace();
 } catch (error) {
-  console.error(error instanceof Error ? error.message : '无法读取模型配置。');
+  console.error(error instanceof Error ? error.message : '无法初始化模型连接或虚拟工作区。');
   process.exit(1);
 }
 
 const history: ModelMessage[] = [];
 let effort: ReasoningEffort | undefined;
-let agent = createAgent(connection);
+let agent = createAgent(connection, bashWorkspace);
 let lastResponseModelId: string | undefined;
 const input = createInterface({ input: process.stdin, output: process.stdout, prompt: '你> ' });
 console.log(`AI SDK 命令行助手（本机 ${localPlatform}）。${profileLabels[connection.profile]} · 请求模型 ${connection.modelId}。`);
@@ -68,9 +71,11 @@ try {
       } else {
         try {
           const selection = connectModel(source, modelId);
-          const nextAgent = createAgent(selection);
+          const nextWorkspace = await createBashWorkspace();
+          const nextAgent = createAgent(selection, nextWorkspace);
           applyProxy(selection.proxy);
           connection = selection;
+          bashWorkspace = nextWorkspace;
           agent = nextAgent;
           effort = undefined;
           history.length = 0;
@@ -86,7 +91,7 @@ try {
       const requested = allowed.find(level => level === argument);
       if (argument === 'default' || requested !== undefined) {
         effort = requested;
-        agent = createAgent(connection, effort);
+        agent = createAgent(connection, bashWorkspace, effort);
         console.log(`当前推理强度是 ${effort ?? 'default'}。`);
       } else {
         if (argument) console.log('当前模型的配置不接受这个推理强度。');
