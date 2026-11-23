@@ -1,6 +1,7 @@
 import { APICallError, createAgentUIStreamResponse, RetryError } from 'ai';
 import { createWorkerBashWorkspace } from '../../../src/agent/bash-worker-workspace.ts';
 import { createLocalAgent } from '../../../src/agent/local-agent.ts';
+import { connectWindowsMCP } from '../../../src/agent/windows-mcp.ts';
 import { supportedEfforts, type ModelConnection } from '../../../src/agent/model-routing.ts';
 import type { ChatMessageMetadata } from '../../chat-message.tsx';
 import { connectChatModel } from '../../chat-models.ts';
@@ -55,10 +56,16 @@ export async function POST(request: Request) {
   const startedAt = performance.now();
 
   let workspace: Awaited<ReturnType<typeof createWorkerBashWorkspace>> | undefined;
+  let windows: Awaited<ReturnType<typeof connectWindowsMCP>> | undefined;
+  const dispose = async () => {
+    workspace?.dispose();
+    await windows?.close();
+  };
   try {
     workspace = await createWorkerBashWorkspace(request.signal);
+    windows = await connectWindowsMCP(request.signal);
     const response = await createAgentUIStreamResponse({
-      agent: createLocalAgent(connection, process.cwd(), effort, reasoningSummary, workspace.tools),
+      agent: createLocalAgent(connection, process.cwd(), effort, reasoningSummary, workspace.tools, windows.tools),
       uiMessages: body.messages,
       abortSignal: request.signal,
       sendReasoning: true,
@@ -69,34 +76,34 @@ export async function POST(request: Request) {
       onError: error => describeModelError(error, connection),
     });
     if (!response.body) {
-      workspace.dispose();
+      await dispose();
       return response;
     }
     const reader = response.body.getReader();
-    const { dispose } = workspace;
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
         try {
           const chunk = await reader.read();
           if (chunk.done) {
-            dispose();
+            await dispose();
             controller.close();
           } else {
             controller.enqueue(chunk.value);
           }
         } catch (error) {
-          dispose();
+          await dispose();
           controller.error(error);
         }
       },
       async cancel(reason) {
-        dispose();
+        await dispose();
         await reader.cancel(reason);
       },
     });
     return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
-  } catch {
-    workspace?.dispose();
-    return new Response('无法发送这组消息，请新建对话后重试。', { status: 400 });
+  } catch (error) {
+    await dispose();
+    console.error('本机 Agent 初始化失败。', error instanceof Error ? error.message : '未知错误');
+    return new Response('本机 Agent 初始化失败，请检查 Windows-MCP 源码目录及 .venv 环境，再查看终端日志。', { status: 503 });
   }
 }

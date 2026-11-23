@@ -17,6 +17,7 @@
 - 2026-11-21：微信入口支持好友按别名独立扫码和监听，各自保存凭据和对话，好友入口只开放公共工具。
 - 2026-11-22：接入 Vercel Labs 的 `bash-tool` 和 `just-bash`，用虚拟文件验证命令管道、读写和工具循环。
 - 2026-11-22：网页 Bash 改为独立 Node worker 执行，连续验证开发模式下统计、写文件、读回和最终回复，修复运行时保护冲突。
+- 2026-11-22：下载 Windows-MCP 0.9.0 源码，以独立 Python 3.14 环境可编辑安装。用官方 @ai-sdk/mcp 接入 21 个真实 Windows 工具，验证网页工具循环和本机 Python 计算。
 
 # 项目结构
 
@@ -27,6 +28,10 @@
 为好友绑定时运行 `npm run weixin:login -- friend-1`，把终端显示的临时二维码交给对应好友。扫码确认后在独立终端运行 `npm run weixin -- friend-1`。每位好友使用不同别名，各监听进程只处理对应扫码账号的私聊。好友可用时间和公开搜索工具。
 
 本机网页、CLI 和个人微信可试用 `bash`、`readFile`、`writeFile`。示例文件 `/workspace/demo.txt` 位于 `just-bash` 的内存文件系统。网页每次请求创建新工作区，CLI 在当前会话内复用，个人微信在监听进程内复用。
+
+Windows-MCP 源码位于同级 `D:\document\job\Windows-MCP`，版本 0.9.0、提交 `a6ae7e1`，用仓库的 `uv.lock` 安装依赖。`.venv` 使用单独的 Python 3.14.10，源码为可编辑安装。管理工具和独立 Python 位于 `D:\document\job\.tools`。修改 Python 源码后重启对应 Agent 入口即可载入改动，新增依赖时需要重新同步环境。
+
+网页、CLI 和个人微信自动通过标准输入输出启动 Windows-MCP，工具以 `windows_` 前缀注册，例如 `windows_Process`、`windows_PowerShell`、`windows_Snapshot`。好友入口只注册原来的公共工具。网页每条请求连接并在流结束或取消时关闭；CLI 和个人微信在进程内复用。连接时关闭上游匿名遥测，工具实现在官方源码中，应用只做协议连接、命名和生命周期管理。
 
 接入 Vercel 组件时保留官方源码和能力。发现兼容问题或功能短板后，先确认需要修改的范围。项目自己的接线和适配置于独立文件。
 
@@ -65,6 +70,7 @@ vercel-ai-sdk-cli/
 │   │   ├── model-routing.ts          [AI 编写] 用官方适配器连接 OpenAI、中转站和 AI Gateway，配置推理强度
 │   │   ├── model-transport.ts        [AI 编写] 为模型请求提供直连或指定代理的网络连接
 │   │   ├── read-text-file.ts         [AI 编写] 注册受项目路径和文件大小限制的文本读取工具
+│   │   ├── windows-mcp.ts            [AI 编写] 通过官方 MCP 客户端加载同级源码服务的工具，统一加 windows_ 前缀
 │   │   └── web-search.ts             [AI 编写] 用官方 Tavily Search API 搜索公开网页，返回标题、链接和片段
 │   ├── cli/
 │   │   └── chat.ts                   [AI 编写] npm run chat 入口，支持终端对话、模型切换、推理强度和流式输出
@@ -100,6 +106,12 @@ vercel-ai-sdk-cli/
 
 
 # bug 与经验
+
+## 2026-11-22 Windows-MCP 首次连接的协议发现超时
+
+接入源码服务时实际出现 `connection is serving the 2026-07-28 protocol; the initialize handshake is not accepted`。Python 首次启动慢于 SDK 默认的一秒发现窗口，客户端超时后转用旧握手，服务端此时已选择新协议。接线把 stdio transport 标记为等待协议发现，统一受 30 秒初始化时限控制，之后工具发现和实际调用通过。与此同时，MCP 客户端选择项目现有 AI SDK 已依赖的 2.0.101，避免不同 provider-utils 版本导致 Schema 类型不兼容。
+
+实测发现 21 个 Windows 工具。使用隔离的临时项目副本运行 `npm run ui`，模拟模型调用真实 `windows_Process` 和只读 `windows_PowerShell`，将结果传回模型并得到最终回答。还通过 PowerShell 调用本机已有 Python 计算第 100 个素数，结果为 541。鼠标、键盘、文件写入、注册表等变更操作尚未实测。
 
 ## 2026-11-22 网页 Failed to fetch，CLI 可以使用
 

@@ -4,10 +4,12 @@ import { createBashWorkspace } from '../agent/bash-workspace.ts';
 import { createLocalAgent } from '../agent/local-agent.ts';
 import { connectModel } from '../agent/model-routing.ts';
 import { fetchForProxy } from '../agent/model-transport.ts';
+import { connectWindowsMCP } from '../agent/windows-mcp.ts';
 import { createWeixinChannel } from './channel.ts';
 import { getWeixinProfile, loadCredentials, projectDirectory } from './credentials.ts';
 import { loadWeixinHistory, saveWeixinHistory } from './history.ts';
 
+let windows: Awaited<ReturnType<typeof connectWindowsMCP>> | undefined;
 try {
   const profile = getWeixinProfile(process.argv.slice(2));
   const label = profile.alias ?? '个人账号';
@@ -21,7 +23,8 @@ try {
   const connection = connectModel(undefined, undefined, fetchForProxy);
   const personalProject = profile.alias ? undefined : projectDirectory;
   const bashWorkspace = personalProject ? await createBashWorkspace() : undefined;
-  const agent = createLocalAgent(connection, personalProject, undefined, undefined, bashWorkspace);
+  windows = personalProject ? await connectWindowsMCP() : undefined;
+  const agent = createLocalAgent(connection, personalProject, undefined, undefined, bashWorkspace, windows?.tools);
   const bot = createWeixinChannel(credentials, async text => {
     const userMessage: ModelMessage = { role: 'user', content: text };
     const result = await agent.generate({
@@ -42,10 +45,13 @@ try {
 
   await bot.initialize();
   console.log(`[${label}] 微信监听已启动，载入 ${turns.length} 轮对话。可在 ClawBot 会话里发 /ping 或问题。模型 ${connection.modelId}。`);
-  const stop = () => { void bot.shutdown(); };
+  const stop = () => {
+    void bot.shutdown().finally(() => windows?.close());
+  };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
 } catch (error) {
+  await windows?.close();
   console.error(error instanceof Error ? error.message : '微信入口启动失败。');
   process.exitCode = 1;
 }

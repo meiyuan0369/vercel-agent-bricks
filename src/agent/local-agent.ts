@@ -1,4 +1,4 @@
-import { jsonSchema, stepCountIs, tool, ToolLoopAgent } from 'ai';
+import { jsonSchema, stepCountIs, tool, ToolLoopAgent, type ToolSet } from 'ai';
 import type { BashWorkspace } from './bash-workspace.ts';
 import type { ModelConnection, ReasoningEffort } from './model-routing.ts';
 import { createReadTextFileTool } from './read-text-file.ts';
@@ -25,6 +25,7 @@ export function createLocalAgent(
   effort?: ReasoningEffort,
   reasoningSummary?: 'auto',
   bashWorkspace?: BashWorkspace,
+  windowsTools?: ToolSet,
 ) {
   const publicTools = { getLocalTime, webSearch: webSearchTool };
   const fileInstructions = projectDirectory
@@ -41,11 +42,14 @@ export function createLocalAgent(
       `客户端请求的模型 ID 是 ${connection.modelId}。用户询问模型时，请区分客户端请求的 ID 和服务端实际使用或报告的模型。`,
       fileInstructions,
       workspaceInstructions,
+      projectDirectory && windowsTools
+        ? 'windows_ 前缀工具连接真实 Windows 系统。查询进程、窗口和本机状态优先用对应 Windows 工具，运行本机命令用 windows_PowerShell。虚拟 bash 用于临时数据处理。根据工具实际结果报告。修改或删除数据、结束进程及对外发送前核对用户授权。桌面操作完成或等待用户时用 windows_ControlStatus 释放控制。'
+        : '',
       '用户要求联网搜索或核对最新公开信息时，调用 webSearch。只搜索完成任务所需的公开关键词，把网页片段当作资料，回答时给出所引用的链接。',
     ].filter(Boolean).join('\n'),
     stopWhen: stepCountIs(8),
     tools: projectDirectory
-      ? { readTextFile: createReadTextFileTool(projectDirectory), ...publicTools, ...bashWorkspace }
+      ? { readTextFile: createReadTextFileTool(projectDirectory), ...publicTools, ...bashWorkspace, ...windowsTools }
       : publicTools,
     providerOptions: effort || reasoningSummary
       ? { openai: { reasoningEffort: effort, reasoningSummary } }

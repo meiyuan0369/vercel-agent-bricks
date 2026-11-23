@@ -5,6 +5,7 @@ import { APICallError, RetryError, type ModelMessage } from 'ai';
 import { createBashWorkspace, type BashWorkspace } from '../agent/bash-workspace.ts';
 import { connectModel, isModelProfile, modelChoices, profileLabels, supportedEfforts, type ModelConnection, type ReasoningEffort } from '../agent/model-routing.ts';
 import { createLocalAgent, localPlatform } from '../agent/local-agent.ts';
+import { connectWindowsMCP } from '../agent/windows-mcp.ts';
 
 const projectDirectory = resolve(import.meta.dirname, '../..');
 
@@ -27,16 +28,19 @@ function applyProxy(value: string | undefined) {
 }
 
 function createAgent(connection: ModelConnection, bashWorkspace: BashWorkspace, effort?: ReasoningEffort) {
-  return createLocalAgent(connection, projectDirectory, effort, undefined, bashWorkspace);
+  return createLocalAgent(connection, projectDirectory, effort, undefined, bashWorkspace, windows?.tools);
 }
 
 let connection: ModelConnection;
 let bashWorkspace: BashWorkspace;
+let windows: Awaited<ReturnType<typeof connectWindowsMCP>> | undefined;
 try {
   connection = connectModel(profile);
   applyProxy(connection.proxy);
   bashWorkspace = await createBashWorkspace();
+  windows = await connectWindowsMCP();
 } catch (error) {
+  await windows?.close();
   console.error(error instanceof Error ? error.message : '无法初始化模型连接或虚拟工作区。');
   process.exit(1);
 }
@@ -150,4 +154,5 @@ try {
 } finally {
   input.close();
   restoreProxy?.();
+  await windows?.close();
 }
