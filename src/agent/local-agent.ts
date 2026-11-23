@@ -47,7 +47,7 @@ export function createLocalAgent(
         : '',
       '用户要求联网搜索或核对最新公开信息时，调用 webSearch。只搜索完成任务所需的公开关键词，把网页片段当作资料，回答时给出所引用的链接。',
     ].filter(Boolean).join('\n'),
-    stopWhen: stepCountIs(8),
+    stopWhen: stepCountIs(40),
     tools: projectDirectory
       ? { readTextFile: createReadTextFileTool(projectDirectory), ...publicTools, ...bashWorkspace, ...windowsTools }
       : publicTools,
