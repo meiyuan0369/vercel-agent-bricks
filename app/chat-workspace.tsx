@@ -1,14 +1,13 @@
 'use client';
 
 import { useChat } from '@ai-sdk/react';
-import { DefaultChatTransport, isToolUIPart } from 'ai';
+import { DefaultChatTransport, isToolUIPart, type FileUIPart } from 'ai';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Shimmer } from '@/components/ai-elements/shimmer';
 import type { ReasoningEffort } from '../src/agent/model-routing.ts';
 import { ChatMessage, type ChatUIMessage } from './chat-message.tsx';
 import type { ChatModelOption } from './chat-models.ts';
 import type { ChatSession, ChatHistory } from '../src/storage/chat-store.ts';
-import { withoutImages } from '../lib/storage-sanitize.ts';
 
 type Session = ChatSession;
 
@@ -35,7 +34,7 @@ const chatTransport = new DefaultChatTransport<ChatUIMessage>({
           part.state === 'output-available' || part.state === 'output-error'),
       };
     }).filter(message => message.parts.some(part => part.type !== 'step-start'));
-    return { body: { model, effort, id, messages: finishedMessages } };
+    return { body: { model, effort, id, historyHead: messages.at(-2)?.id, messages: finishedMessages } };
   },
 });
 const prompts = ['现在几点了？', '总结一下项目里的学习agent日志.md', '你能调用哪些本机工具？'];
@@ -53,112 +52,119 @@ export function ChatWorkspace({ models }: { models: ChatModelOption[] }) {
   const [history, setHistory] = useState<ChatHistory>();
   const [storageError, setStorageError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
   const defaultModel = models[0]?.id ?? '';
-  const saveQueue = useRef(Promise.resolve());
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const busyRef = useRef(false);
+  const savingRef = useRef(false);
+  const etag = useRef('');
+
+  const refresh = useCallback(async (force = false) => {
+    if (busyRef.current || savingRef.current) return;
+    const response = await fetch('/api/history', { cache: 'no-store', headers: !force && etag.current ? { 'If-None-Match': etag.current } : {} });
+    if (response.status === 304) return;
+    if (!response.ok) throw new Error(await response.text());
+    const data = await response.json() as ChatHistory;
+    if (busyRef.current || savingRef.current) return;
+    if ((data.revision ?? 0) < (historyRef.current?.revision ?? 0)) return;
+    etag.current = response.headers.get('etag') ?? '';
+    const active = historyRef.current?.active;
+    setHistory({ ...data, active: data.sessions.some(item => item.id === active) ? active! : data.active || data.sessions[0]?.id || '' });
+    setStorageError('');
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       const response = await fetch('/api/history', { cache: 'no-store' });
       if (!response.ok) throw new Error(await response.text());
-      let data = await response.json() as ChatHistory | null;
-      // Import browser-only sessions by id, retaining existing server versions.
-      // Leave the old browser copy untouched as a migration backup.
+      let data = await response.json() as ChatHistory;
+      let imported: Session[] = [];
+      // One-time import only. SQLite is authoritative after a successful import.
       try {
         const legacy = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as ChatHistory | null;
         if (legacy && Array.isArray(legacy.sessions)) {
-          const sessions = new Map((data?.sessions ?? []).map(session => [session.id, session]));
+          const ids = new Set(data.sessions.map(session => session.id));
           for (const session of legacy.sessions) {
             if (typeof session?.id === 'string' && typeof session.model === 'string' && Array.isArray(session.messages) &&
-                session.messages.length && !sessions.has(session.id)) sessions.set(session.id, session);
+                session.messages.length && !ids.has(session.id)) imported.push({ ...session, textHistoryThrough: session.messages.at(-1)?.id });
           }
-          data = { sessions: [...sessions.values()], active: data?.active || legacy.active };
         }
       } catch { /* Existing disk data remains authoritative. */ }
-      if (data && Array.isArray(data.sessions) && data.sessions.length && data.sessions.every(session => (
-        typeof session?.id === 'string' && typeof session.model === 'string' && Array.isArray(session.messages)
-      ))) {
-        const active = data.sessions.some(session => session.id === data.active) ? data.active : data.sessions[0].id;
-        // Persisted screenshots are intentionally omitted. Replay restored
-        // turns as portable text; fresh turns retain full tool context in RAM.
-        if (!cancelled) setHistory({ sessions: data.sessions.map(session => ({
-          ...session, textHistoryThrough: session.messages.at(-1)?.id,
-        })), active });
-        return;
+      if (imported.length || !data.sessions.length) {
+        if (!imported.length) imported = [newSession(defaultModel)];
+        const saved = await fetch('/api/history', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ active: data.active || imported[0].id, sessions: imported }) });
+        if (!saved.ok) throw new Error(await saved.text());
+        data = await fetch('/api/history', { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('无法读取迁移结果'); return r.json(); });
       }
-      const session = newSession(defaultModel);
-      if (!cancelled) setHistory({ sessions: [session], active: session.id });
+      try { localStorage.removeItem(storageKey); } catch { /* Browser storage may be disabled. */ }
+      if (!cancelled) setHistory({ ...data, active: data.sessions.some(s => s.id === data.active) ? data.active : data.sessions[0]?.id || '' });
     })().catch(error => { if (!cancelled) setStorageError(`无法加载本地历史：${error.message}`); });
     return () => { cancelled = true; };
   }, [defaultModel]);
 
   useEffect(() => {
-    if (!history) return;
-    const timer = setTimeout(() => {
-      saveQueue.current = saveQueue.current.catch(() => {}).then(async () => {
-        const response = await fetch('/api/history', {
-          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(withoutImages(history)),
-        });
-        if (!response.ok) throw new Error(await response.text());
-        setStorageError('');
-      }).catch(error => setStorageError(`本地保存失败：${error.message}`));
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [history]);
+    const sync = () => { if (document.visibilityState === 'visible') void refresh().catch(error => setStorageError(`历史同步失败：${error.message}`)); };
+    const timer = setInterval(sync, 2000);
+    window.addEventListener('focus', sync);
+    document.addEventListener('visibilitychange', sync);
+    return () => { clearInterval(timer); window.removeEventListener('focus', sync); document.removeEventListener('visibilitychange', sync); };
+  }, [refresh]);
 
-  const saveMessages = useCallback((id: string, messages: ChatUIMessage[]) => {
-    setHistory(current => {
-      const session = current?.sessions.find(item => item.id === id);
-      if (!current || !session || session.messages === messages || (!session.messages.length && !messages.length)) return current;
-      return { ...current, sessions: current.sessions.map(item => item.id === id ? { ...item, messages } : item) };
-    });
-  }, []);
+  const onBusyChange = useCallback((value: boolean) => {
+    const wasBusy = busyRef.current;
+    busyRef.current = value; setBusy(value);
+    if (wasBusy && !value) void refresh(true).catch(error => setStorageError(`历史同步失败：${error.message}`));
+  }, [refresh]);
+
+  async function persist(session: Session, active = historyRef.current?.active || session.id) {
+    if (savingRef.current) return;
+    savingRef.current = true; setSaving(true);
+    try {
+      const response = await fetch('/api/history', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ active, sessions: [session] }) });
+      if (!response.ok) throw new Error(await response.text());
+      setHistory(current => current ? { ...current, active } : current);
+    } catch (error) { setStorageError(`保存失败：${(error as Error).message}`); }
+    finally { savingRef.current = false; setSaving(false); }
+    await refresh(true).catch(error => setStorageError(`历史同步失败：${error.message}`));
+  }
 
   const session = history?.sessions.find(item => item.id === history.active);
 
   function startChat() {
     const next = newSession(defaultModel);
-    setHistory(current => ({
-      active: next.id,
-      sessions: [next, ...(current?.sessions.filter(item => item.messages.length) ?? [])],
-    }));
+    void persist(next, next.id);
   }
 
   function changeModel(model: string) {
-    setHistory(current => current && {
-      ...current,
-      sessions: current.sessions.map(item => item.id === current.active && item.model !== model
-        ? { ...item, model, effort: undefined, textHistoryThrough: item.messages.at(-1)?.id }
-        : item),
-    });
+    if (session && session.model !== model) void persist({ ...session, model, effort: undefined, textHistoryThrough: session.messages.at(-1)?.id });
   }
 
   function changeEffort(effort: ReasoningEffort | undefined) {
-    setHistory(current => current && {
-      ...current,
-      sessions: current.sessions.map(item => item.id === current.active ? { ...item, effort } : item),
-    });
+    if (session) void persist({ ...session, effort });
   }
 
   return (
     <main className="workspace">
       <aside className="sidebar" aria-label="会话列表">
         <div className="brand"><span className="brand-icon" aria-hidden="true">↗</span><span>本机助手</span></div>
-        <button className="new-chat" disabled={busy} onClick={startChat}><span aria-hidden="true">＋</span> 新建对话</button>
+        <button className="new-chat" disabled={busy || saving} onClick={startChat}><span aria-hidden="true">＋</span> 新建对话</button>
         <h2 className="sidebar-label">聊天记录</h2>
         <nav className="threads" aria-label="聊天记录">
           {history?.sessions.map(item => (
             <button
               key={item.id}
               className="thread"
-              disabled={busy}
+              disabled={busy || saving}
               aria-current={item.id === history.active ? 'page' : undefined}
               title={titleFor(item)}
               onClick={() => setHistory({ ...history, active: item.id })}
-            >{titleFor(item)}</button>
+            >{item.running ? '◌ ' : ''}{titleFor(item)}</button>
           ))}
         </nav>
-        <div className="sidebar-footer"><span aria-hidden="true" />本机文件保存 · data/chats.json</div>
+        <div className="sidebar-footer"><span aria-hidden="true" />SQLite 本机保存 · 网页与桌面共享</div>
       </aside>
 
       {session ? <ChatPanel
@@ -168,39 +174,51 @@ export function ChatWorkspace({ models }: { models: ChatModelOption[] }) {
         storageError={storageError}
         changeModel={changeModel}
         changeEffort={changeEffort}
-        saveMessages={saveMessages}
-        onBusyChange={setBusy}
+        saving={saving}
+        onBusyChange={onBusyChange}
       /> : <section className="chat-panel initial-loading" aria-busy={!storageError}>{storageError || '正在加载对话…'}</section>}
     </main>
   );
 }
 
-function ChatPanel({ session, models, storageError, changeModel, changeEffort, saveMessages, onBusyChange }: {
+function ChatPanel({ session, models, storageError, changeModel, changeEffort, saving, onBusyChange }: {
   session: Session;
   models: ChatModelOption[];
   storageError: string;
   changeModel: (model: string) => void;
   changeEffort: (effort: ReasoningEffort | undefined) => void;
-  saveMessages: (id: string, messages: ChatUIMessage[]) => void;
+  saving: boolean;
   onBusyChange: (busy: boolean) => void;
 }) {
-  const { messages, sendMessage, status, error, stop } = useChat<ChatUIMessage>({
+  const { messages, setMessages, sendMessage, status, error, stop } = useChat<ChatUIMessage>({
     id: session.id,
     messages: session.messages,
     transport: chatTransport,
   });
   const [input, setInput] = useState('');
+  const [files, setFiles] = useState<FileUIPart[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState('');
+  const appliedRevision = useRef(session.revision);
   const scrollArea = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
   const busy = status === 'submitted' || status === 'streaming';
+  const remoteRunning = session.running && !busy;
+  const disabled = busy || remoteRunning || saving || uploading;
   const model = models.find(model => model.id === session.model);
   const efforts = model?.efforts ?? [];
   const effort = efforts.find(value => value === session.effort);
 
   useEffect(() => {
     onBusyChange(busy);
-    if (!busy) saveMessages(session.id, messages);
-  }, [busy, messages, onBusyChange, saveMessages, session.id]);
+  }, [busy, onBusyChange]);
+
+  useEffect(() => {
+    if (!busy && appliedRevision.current !== session.revision) {
+      appliedRevision.current = session.revision;
+      setMessages(session.messages);
+    }
+  }, [session.revision, session.messages, busy, setMessages]);
 
   useEffect(() => {
     const area = scrollArea.current;
@@ -208,10 +226,27 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
   }, [messages, busy]);
 
   function send(text: string) {
-    if (!text.trim() || busy || !model) return;
+    if ((!text.trim() && !files.length) || disabled || !model) return;
     followOutput.current = true;
-    void sendMessage({ text: text.trim() }, { body: { model: model.id, effort, textHistoryThrough: session.textHistoryThrough } });
+    void sendMessage({ text: text.trim(), files }, { body: { model: model.id, effort, textHistoryThrough: session.textHistoryThrough } });
     setInput('');
+    setFiles([]);
+  }
+
+  async function upload(selected: FileList | null) {
+    if (!selected) return;
+    setUploading(true); setUploadError('');
+    try {
+      for (const file of Array.from(selected)) {
+        if (file.size > 25 * 1024 * 1024) throw new Error('单个附件不能超过 25 MB。');
+        const form = new FormData(); form.append('file', file);
+        const response = await fetch('/api/attachments', { method: 'POST', body: form });
+        if (!response.ok) throw new Error(await response.text());
+        const part = await response.json() as FileUIPart;
+        setFiles(current => [...current, part]);
+      }
+    } catch (error) { setUploadError((error as Error).message); }
+    finally { setUploading(false); }
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -223,6 +258,7 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
     <section className="chat-panel" aria-label="当前对话">
       <header className="chat-header">
         <span className="header-title">{titleFor({ ...session, messages })}</span>
+        <a className="export-link" href={`/api/history/export?sessionId=${session.id}`}>导出 JSONL</a>
       </header>
 
       <div
@@ -238,7 +274,7 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
             <span className="empty-mark" aria-hidden="true">✦</span>
             <h1>想做点什么？</h1>
             <div className="suggestions">
-              {prompts.map(prompt => <button key={prompt} onClick={() => send(prompt)} disabled={!model}>{prompt}<span aria-hidden="true">↗</span></button>)}
+              {prompts.map(prompt => <button key={prompt} onClick={() => send(prompt)} disabled={!model || disabled}>{prompt}<span aria-hidden="true">↗</span></button>)}
             </div>
           </div>
         ) : (
@@ -251,9 +287,12 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
 
       <div className="composer-region">
         {storageError && <p className="chat-notice" role="status">{storageError}</p>}
+        {remoteRunning && <p className="activity-label" role="status">此会话正在另一个窗口执行，记录会自动同步。请在发起任务的窗口停止任务。</p>}
+        {uploadError && <p className="chat-notice" role="alert">{uploadError}</p>}
         {!model && <p className="chat-notice" role="status">请在输入框下方选择可用模型，或检查项目的 .env 配置。</p>}
         {error && <p className="chat-notice" role="alert">{error.message}</p>}
         <form className="composer" onSubmit={submit}>
+          {!!files.length && <div className="pending-files">{files.map((file, index) => <button type="button" key={`${file.url}-${index}`} onClick={() => setFiles(items => items.filter((_, i) => i !== index))}>{file.filename || '附件'} ×</button>)}</div>}
           <textarea
             aria-label="消息"
             placeholder="输入消息"
@@ -267,14 +306,14 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
             }}
           />
           <div className="composer-actions">
-            <span className="composer-shortcut">Enter 发送 · Shift + Enter 换行</span>
+            <label className="attachment-picker">{uploading ? '上传中…' : '＋ 附件'}<input aria-label="上传附件" type="file" multiple disabled={disabled} onChange={event => { void upload(event.target.files); event.target.value = ''; }} /></label>
             <div className="composer-controls">
               <select
                 className="model-select"
                 aria-label="对话模型"
                 title="切换后，下一条请求会把已有对话文本发给选中的模型"
                 value={session.model}
-                disabled={busy || !models.length}
+                disabled={disabled || !models.length}
                 onChange={event => changeModel(event.target.value)}
               >
                 {!model && <option value={session.model}>选择模型</option>}
@@ -284,14 +323,14 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
                 aria-label="推理强度"
                 title={efforts.length ? '选择下一轮的推理强度' : '此模型线路没有配置可调的推理强度'}
                 value={effort ?? ''}
-                disabled={busy || !efforts.length}
+                disabled={disabled || !efforts.length}
                 onChange={event => changeEffort(efforts.find(value => value === event.target.value))}
               >
                 <option value="">{efforts.length ? '默认强度' : '强度不可调'}</option>
                 {efforts.map(value => <option key={value} value={value}>强度 · {value}</option>)}
               </select>
               {busy ? <button type="button" className="send" onClick={() => void stop()}>停止</button> :
-                <button type="submit" className="send" disabled={!model || !input.trim()}>发送 <span aria-hidden="true">↑</span></button>}
+                <button type="submit" className="send" disabled={!model || disabled || (!input.trim() && !files.length)}>发送 <span aria-hidden="true">↑</span></button>}
             </div>
           </div>
         </form>

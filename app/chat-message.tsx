@@ -4,8 +4,10 @@ import { getToolName, isToolUIPart, type UIMessage } from 'ai';
 import { Message, MessageContent, MessageResponse } from '@/components/ai-elements/message';
 import { normalizeMathDelimiters } from '@/lib/normalize-math.ts';
 import type { GuardSummary } from '../src/agent/run-guard.ts';
+import { attachmentPreviews, readableTrace } from '../lib/attachment-previews.ts';
 
 export type ChatMessageMetadata = {
+  runId?: string;
   reasoningSource?: 'summary' | 'provider';
   elapsedMs?: number;
   mcpInitMs?: number;
@@ -15,6 +17,13 @@ export type ChatMessageMetadata = {
 export type ChatUIMessage = UIMessage<ChatMessageMetadata>;
 
 const toolLabels: Record<string, string> = { getLocalTime: '读取本机时间', readTextFile: '读取项目文件', webSearch: '搜索网页' };
+
+function Attachments({ value }: { value: unknown }) {
+  return <div className="attachment-previews">{attachmentPreviews(value).map(file => <div key={file.url}>
+    {/^(image\/(png|jpeg|gif|webp))$/.test(file.mediaType) && <img src={file.url} alt={file.name === '附件' ? '执行截图或图片附件' : file.name} loading="lazy" />}
+    <a className="export-link" href={file.url.startsWith('/api/') ? `${file.url}?download=1` : file.url} download>{file.name}</a>
+  </div>)}</div>;
+}
 
 function elapsedLabel(elapsedMs: number): string {
   const seconds = Math.floor(elapsedMs / 1_000);
@@ -31,6 +40,7 @@ export function ChatMessage({ message, streaming }: { message: ChatUIMessage; st
         <span className="message-label">你</span>
         <MessageContent className="chat-message-content">
           {message.parts.map((part, index) => part.type === 'text' && <p key={index} className="user-text">{part.text}</p>)}
+          <Attachments value={message.parts.filter(part => part.type === 'file')} />
         </MessageContent>
       </Message>
     );
@@ -95,15 +105,21 @@ export function ChatMessage({ message, streaming }: { message: ChatUIMessage; st
                     const name = getToolName(part);
                     const complete = part.state === 'output-available';
                     const failed = part.state === 'output-error' || part.state === 'output-denied';
-                    return <div className="tool-progress" key={part.toolCallId}>
-                      <span aria-hidden="true">{failed ? '!' : complete ? '✓' : '↻'}</span>
-                      {toolLabels[name] ?? name} · {failed ? '调用失败' : complete ? '已返回' : streaming ? '等待结果' : '没有收到结果'}
-                    </div>;
+                    return <details className="tool-record" key={part.toolCallId}>
+                      <summary className="tool-progress"><span aria-hidden="true">{failed ? '!' : complete ? '✓' : '↻'}</span>
+                        {toolLabels[name] ?? name} · {failed ? '调用失败' : complete ? '已返回' : streaming ? '等待结果' : '没有收到结果'}
+                      </summary>
+                      <p className="activity-label">调用 ID：{part.toolCallId}</p>
+                      <p className="activity-label">输入</p><pre className="trace-json">{readableTrace(part.input)}</pre>
+                      {'output' in part && <><p className="activity-label">返回内容（不代表任务已验收）</p><pre className="trace-json">{readableTrace(part.output)}</pre><Attachments value={part.output} /></>}
+                      {'errorText' in part && <p className="chat-notice">{part.errorText}</p>}
+                    </details>;
                   })}
                 </li>
               ))}
             </ol>
             {!hasReasoning && !streaming && <p className="activity-label activity-note">本轮没有可显示的推理文本。</p>}
+            {message.metadata?.runId && <a className="export-link" href={`/api/runs/${message.metadata.runId}`}>导出本轮完整执行记录</a>}
           </details>
         )}
         {message.metadata?.control?.message && <p className="chat-notice" role="status">

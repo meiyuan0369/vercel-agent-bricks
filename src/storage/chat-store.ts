@@ -1,109 +1,233 @@
-import { appendFile, mkdir, readFile, rename, writeFile, open, rm, stat } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import Database from 'better-sqlite3';
+import * as sqliteVec from 'sqlite-vec';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, constants } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { ChatUIMessage } from '../../app/chat-message.tsx';
 import type { ReasoningEffort } from '../agent/model-routing.ts';
-import { withoutImages } from '../../lib/storage-sanitize.ts';
+import { AttachmentStore } from './attachments.ts';
+import { schema } from './schema.ts';
 
-export type ChatSession = { id: string; model: string; messages: ChatUIMessage[]; textHistoryThrough?: string; effort?: ReasoningEffort };
-export type ChatHistory = { sessions: ChatSession[]; active: string };
-const directory = resolve(process.env.AGENT_DATA_DIRECTORY || resolve(process.cwd(), 'data'));
-const historyPath = resolve(directory, 'chats.json');
-const state = globalThis as typeof globalThis & { chatDiskQueue?: Promise<unknown> };
-
-// All writes in this local backend are serialized, including during Next.js HMR.
-function serialized<T>(operation: () => Promise<T>): Promise<T> {
-  const run = () => withDiskLock(operation);
-  const pending = (state.chatDiskQueue ?? Promise.resolve()).then(run, run);
-  state.chatDiskQueue = pending.catch(() => {});
-  return pending;
-}
-
-// The web entry and desktop entry can be separate Node processes sharing data.
-async function withDiskLock<T>(operation: () => Promise<T>): Promise<T> {
-  await mkdir(directory, { recursive: true });
-  const lockPath = resolve(directory, '.chat-store.lock');
-  const deadline = Date.now() + 35_000;
-  while (true) {
-    let lock;
-    try { lock = await open(lockPath, 'wx'); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      try {
-        const owner = Number(await readFile(lockPath, 'utf8'));
-        if (Number.isInteger(owner) && owner > 0) {
-          try { process.kill(owner, 0); } catch (check) {
-            if ((check as NodeJS.ErrnoException).code === 'ESRCH') await rm(lockPath, { force: true });
-          }
-        } else if (Date.now() - (await stat(lockPath)).mtimeMs > 30_000) await rm(lockPath, { force: true });
-      } catch { /* Another process may have just released its lock. */ }
-      if (Date.now() >= deadline) throw new Error('本地历史正被其他进程使用，请稍后重试。');
-      await new Promise(resolve => setTimeout(resolve, 50));
-      continue;
-    }
-    try { await lock.writeFile(String(process.pid)); return await operation(); }
-    finally { await lock.close(); await rm(lockPath, { force: true }); }
-  }
-}
+export type ChatSession = { id: string; model: string; messages: ChatUIMessage[]; textHistoryThrough?: string; effort?: ReasoningEffort; revision?: number; running?: boolean; lastRunId?: string };
+export type ChatHistory = { sessions: ChatSession[]; active: string; revision?: number };
+type SessionRow = { id: string; model: string; effort: ReasoningEffort | null; text_history_through: string | null; revision: number };
+export class HistoryConflict extends Error {}
+const validId = (id: string) => /^[\w-]{1,100}$/.test(id);
+const now = () => new Date().toISOString();
 
 export function validHistory(value: unknown): value is ChatHistory {
   if (!value || typeof value !== 'object') return false;
   const item = value as ChatHistory;
   return typeof item.active === 'string' && Array.isArray(item.sessions) && item.sessions.length <= 1000 &&
-    item.sessions.every(session => typeof session?.id === 'string' && /^[\w-]{1,100}$/.test(session.id) &&
+    item.sessions.every(session => typeof session?.id === 'string' && validId(session.id) &&
       typeof session.model === 'string' && Array.isArray(session.messages) && session.messages.every(message =>
         typeof message?.id === 'string' && ['user', 'assistant', 'system'].includes(message.role) && Array.isArray(message.parts)));
 }
 
-async function load(): Promise<ChatHistory> {
-  try {
-    const value: unknown = JSON.parse(await readFile(historyPath, 'utf8'));
-    if (!validHistory(value)) throw new Error('本地历史格式无效，请先备份 data/chats.json 再修复。');
-    return value;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { sessions: [], active: '' };
-    throw error;
+function displayAssets(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(displayAssets);
+  if (!value || typeof value !== 'object') return value;
+  const item = value as Record<string, unknown>;
+  if (typeof item.$attachment === 'string' && item.encoding === 'data-url') return `/api/attachments/${item.$attachment}`;
+  return Object.fromEntries(Object.entries(item).map(([key, entry]) => [key, displayAssets(entry)]));
+}
+
+export class RolloutStore {
+  readonly db: Database.Database;
+  readonly assets: AttachmentStore;
+  readonly directory: string;
+  constructor(directory: string) {
+    this.directory = resolve(directory);
+    mkdirSync(this.directory, { recursive: true });
+    this.db = new Database(resolve(this.directory, 'rollouts.sqlite'), { timeout: 10_000 });
+    this.assets = new AttachmentStore(this.db, this.directory);
+    try {
+      this.db.pragma('foreign_keys = ON'); this.db.pragma('journal_mode = WAL'); this.db.pragma('synchronous = FULL');
+      sqliteVec.load(this.db);
+      if (Number(this.db.pragma('user_version', { simple: true })) > 1) throw new Error('数据库版本高于当前程序，请勿降级覆盖。');
+      this.db.transaction(() => { this.db.exec(schema); this.migrateLegacy(); this.db.pragma('user_version = 1'); }).immediate();
+    } catch (error) { this.db.close(); throw error; }
   }
-}
-
-async function save(history: ChatHistory) {
-  await mkdir(directory, { recursive: true });
-  const temporary = `${historyPath}.${randomUUID()}.tmp`;
-  await writeFile(temporary, JSON.stringify(withoutImages(history), null, 2), 'utf8');
-  await rename(temporary, historyPath);
-}
-
-export function readHistory() { return serialized(load); }
-
-// UI updates metadata. Existing message bodies are owned by the server stream;
-// stale browser snapshots cannot replace a newer, partially completed run.
-export function saveHistoryMetadata(incoming: ChatHistory) {
-  return serialized(async () => {
-    const current = await load();
-    const sessions = new Map(current.sessions.map(session => [session.id, session]));
-    for (const session of incoming.sessions) {
-      const previous = sessions.get(session.id);
-      sessions.set(session.id, { ...session, messages: previous?.messages ?? session.messages });
+  private meta(key: string) { return (this.db.prepare('SELECT value FROM meta WHERE key=?').get(key) as { value: string } | undefined)?.value; }
+  private setMeta(key: string, value: string) { this.db.prepare('INSERT INTO meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, value); }
+  private bump() { this.db.prepare("UPDATE meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision'").run(); }
+  private ensureSession(id: string, model: string) {
+    if (!validId(id)) throw new Error('无效会话 ID。');
+    this.db.prepare('INSERT OR IGNORE INTO sessions(id,model,created_at,updated_at) VALUES (?,?,?,?)').run(id, model, now(), now());
+  }
+  private saveMessages(id: string, model: string, messages: ChatUIMessage[]) {
+    this.ensureSession(id, model);
+    let position = (this.db.prepare('SELECT COALESCE(MAX(position),-1)+1 next FROM messages WHERE session_id=?').get(id) as { next: number }).next;
+    for (const [index, incoming] of messages.entries()) {
+      // Earlier non-persistence streams could store an empty assistant id.
+      const message = incoming.id ? incoming : { ...incoming, id: `legacy-${createHash('sha256').update(`${id}:${index}:${incoming.role}`).digest('hex').slice(0, 24)}` };
+      const previous = this.db.prepare('SELECT body_json,position FROM messages WHERE session_id=? AND id=?').get(id, message.id) as { body_json: string; position: number } | undefined;
+      if (previous) {
+        const original = JSON.parse(previous.body_json) as ChatUIMessage;
+        // Model switches send portable text; preserve the richer audit record.
+        if (original.parts.some(part => part.type !== 'text') && message.parts.every(part => part.type === 'text')) continue;
+      }
+      const body = JSON.stringify(this.assets.archive(message, { type: 'message', id: `${id}:${message.id}`, sessionId: id }));
+      this.db.prepare(`INSERT INTO messages VALUES (?,?,?,?,?,?) ON CONFLICT(session_id,id)
+        DO UPDATE SET body_json=excluded.body_json,updated_at=excluded.updated_at`).run(id, message.id, previous?.position ?? position++, message.role, body, now());
     }
-    await save({ sessions: [...sessions.values()], active: incoming.active });
-  });
+    this.db.prepare('UPDATE sessions SET model=?,revision=revision+1,updated_at=? WHERE id=?').run(model, now(), id);
+    this.setMeta('active', id); this.bump();
+  }
+  private backup(path: string) {
+    const bytes = readFileSync(path);
+    const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+    const directory = resolve(this.directory, 'backups', 'legacy');
+    mkdirSync(directory, { recursive: true });
+    const target = resolve(directory, `${hash}-${path.split(/[\\/]/).at(-1)!}`);
+    if (!existsSync(target)) copyFileSync(path, target, constants.COPYFILE_EXCL);
+    return bytes.toString('utf8');
+  }
+  private migrateLegacy() {
+    if (this.meta('legacy_migrated')) return;
+    const historyPath = resolve(this.directory, 'chats.json');
+    if (existsSync(historyPath)) {
+      const history: unknown = JSON.parse(this.backup(historyPath));
+      if (!validHistory(history)) throw new Error('旧 chats.json 格式无效。已保留备份，拒绝覆盖。');
+      for (const session of history.sessions) {
+        this.saveMessages(session.id, session.model, session.messages);
+        const last = this.db.prepare('SELECT id FROM messages WHERE session_id=? ORDER BY position DESC LIMIT 1').get(session.id) as { id: string } | undefined;
+        this.db.prepare('UPDATE sessions SET effort=?,text_history_through=? WHERE id=?').run(session.effort ?? null,
+          session.textHistoryThrough || last?.id || null, session.id);
+      }
+      this.setMeta('active', history.active);
+    }
+    const logs = resolve(this.directory, 'runs');
+    if (existsSync(logs)) for (const name of readdirSync(logs).filter(name => /^[\w-]{1,100}\.jsonl$/.test(name)).sort()) {
+      for (const line of this.backup(resolve(logs, name)).split(/\r?\n/).filter(line => line.trim())) {
+        const event: unknown = JSON.parse(line);
+        if (!event || typeof event !== 'object' || Array.isArray(event)) throw new Error(`旧日志 ${name} 格式无效。`);
+        this.addEvent(name.slice(0, -6), event as Record<string, unknown>, false);
+      }
+    }
+    this.db.prepare("UPDATE runs SET status='interrupted',ended_at=? WHERE status='running'").run(now());
+    this.setMeta('legacy_migrated', now());
+  }
+  private recoverInterrupted() {
+    const active = this.db.prepare("SELECT id,owner_pid FROM runs WHERE status='running'").all() as { id: string; owner_pid: number | null }[];
+    for (const run of active) {
+      let alive = false;
+      if (run.owner_pid) try { process.kill(run.owner_pid, 0); alive = true; } catch (error) { alive = (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+      if (!alive) {
+        this.db.prepare("UPDATE runs SET status='interrupted',ended_at=?,stop_reason='process-exited' WHERE id=? AND status='running'").run(now(), run.id);
+        this.db.prepare("UPDATE tool_calls SET status='unknown' WHERE run_id=? AND status='started'").run(run.id);
+        this.bump();
+      }
+    }
+  }
+  history(): ChatHistory {
+    return this.db.transaction(() => {
+      this.recoverInterrupted();
+      const rows = this.db.prepare('SELECT * FROM sessions ORDER BY updated_at DESC,id').all() as SessionRow[];
+      return { active: this.meta('active') ?? '', revision: Number(this.meta('revision') ?? 0), sessions: rows.map(row => {
+        const lastRun = this.db.prepare('SELECT id,status FROM runs WHERE session_id=? ORDER BY started_at DESC,rowid DESC LIMIT 1').get(row.id) as { id: string; status: string } | undefined;
+        return { id: row.id, model: row.model, effort: row.effort ?? undefined, textHistoryThrough: row.text_history_through ?? undefined,
+          revision: row.revision, running: lastRun?.status === 'running', lastRunId: lastRun?.id,
+          messages: this.db.prepare('SELECT body_json FROM messages WHERE session_id=? ORDER BY position').all(row.id).map(value =>
+            displayAssets(JSON.parse((value as { body_json: string }).body_json)) as ChatUIMessage),
+        };
+      }) };
+    }).immediate();
+  }
+  metadata(incoming: ChatHistory) {
+    this.db.transaction(() => {
+      for (const session of incoming.sessions) {
+        const previous = this.db.prepare('SELECT * FROM sessions WHERE id=?').get(session.id) as SessionRow | undefined;
+        if (!previous) this.saveMessages(session.id, session.model, session.messages);
+        else if ((previous.model !== session.model || previous.effort !== (session.effort ?? null) || previous.text_history_through !== (session.textHistoryThrough ?? null)) &&
+          session.revision !== undefined && session.revision !== previous.revision) throw new HistoryConflict('会话已在其他窗口更新，请刷新后再修改模型。');
+        const changed = !previous || previous.model !== session.model || previous.effort !== (session.effort ?? null) || previous.text_history_through !== (session.textHistoryThrough ?? null);
+        if (changed) {
+          this.db.prepare('UPDATE sessions SET model=?,effort=?,text_history_through=?,revision=revision+1,updated_at=? WHERE id=?').run(
+            session.model, session.effort ?? null, session.textHistoryThrough ?? null, now(), session.id);
+          this.bump();
+        }
+      }
+      if (incoming.active && this.meta('active') !== incoming.active) { this.setMeta('active', incoming.active); this.bump(); }
+    }).immediate();
+  }
+  messages(id: string, model: string, messages: ChatUIMessage[]) { this.db.transaction(() => this.saveMessages(id, model, messages)).immediate(); }
+  beginRun(runId: string, sessionId: string, model: string, messages: ChatUIMessage[], effort?: string, historyHead = messages.at(-2)?.id) {
+    this.db.transaction(() => {
+      this.recoverInterrupted();
+      if (this.db.prepare("SELECT 1 FROM runs WHERE session_id=? AND status='running'").get(sessionId)) throw new HistoryConflict('另一个窗口正在执行此会话，请等待该轮结束。');
+      const last = this.db.prepare('SELECT id FROM messages WHERE session_id=? ORDER BY position DESC LIMIT 1').get(sessionId) as { id: string } | undefined;
+      if (last && last.id !== historyHead) throw new HistoryConflict('此会话已有较新消息，请等待同步或刷新后再发送。');
+      this.saveMessages(sessionId, model, messages);
+      this.addEvent(runId, { event: 'run-start', sessionId, model, effort }, true);
+    }).immediate();
+  }
+  addEvent(runId: string, event: Record<string, unknown>, owned = true) {
+    if (!validId(runId)) throw new Error('无效运行 ID。');
+    const kind = String(event.event ?? 'unknown'); const at = typeof event.at === 'string' ? event.at : now();
+    let sessionId = typeof event.sessionId === 'string' && validId(event.sessionId) ? event.sessionId : null;
+    if (sessionId) this.ensureSession(sessionId, String(event.model ?? 'unknown'));
+    this.db.prepare('INSERT OR IGNORE INTO runs(id,session_id,model,status,owner_pid,started_at) VALUES (?,?,?,?,?,?)').run(runId, sessionId, String(event.model ?? ''), 'running', owned ? process.pid : null, at);
+    sessionId = (this.db.prepare('SELECT session_id FROM runs WHERE id=?').get(runId) as { session_id: string | null }).session_id;
+    const archived = this.assets.archive({ ...event, at }, { type: 'run', id: runId, sessionId: sessionId ?? undefined });
+    this.db.prepare('INSERT INTO events(run_id,kind,at,body_json) VALUES (?,?,?,?)').run(runId, kind, at, JSON.stringify(archived));
+    const details = archived as Record<string, unknown>;
+    const call = details.toolCall as { toolCallId?: string; toolName?: string; input?: unknown } | undefined;
+    if (call?.toolCallId && (kind === 'tool-start' || kind === 'tool-end')) {
+      this.db.prepare(`INSERT INTO tool_calls(run_id,call_id,tool_name,input_json,status,started_at) VALUES (?,?,?,?,?,?)
+        ON CONFLICT(run_id,call_id) DO NOTHING`).run(runId, call.toolCallId, call.toolName ?? '', JSON.stringify(call.input ?? null), 'started', at);
+      if (kind === 'tool-end') this.db.prepare('UPDATE tool_calls SET output_json=?,classification=?,status=?,ended_at=?,duration_ms=? WHERE run_id=? AND call_id=?').run(
+        JSON.stringify(details.toolOutput ?? null), String(details.classification ?? 'unknown'), 'returned', at, Number(details.toolExecutionMs ?? 0), runId, call.toolCallId);
+    }
+    if (kind === 'guard-update') {
+      const control = details.control as { reason?: string } | undefined;
+      if (control?.reason) this.db.prepare('UPDATE runs SET stop_reason=? WHERE id=?').run(control.reason, runId);
+    }
+    if (kind === 'run-end' || kind === 'initialization-error') {
+      const control = event.control as { status?: string; reason?: string } | undefined;
+      const outcome = (event.outcome as { status?: string } | undefined)?.status;
+      const status = kind === 'initialization-error' || outcome === 'failed' ? 'failed'
+        : control?.status === 'paused' ? 'paused' : event.isAborted || event.isCancelled || outcome === 'aborted' ? 'cancelled'
+        : outcome === 'unknown' ? 'interrupted' : 'completed';
+      this.db.prepare('UPDATE runs SET status=?,ended_at=?,stop_reason=COALESCE(?,stop_reason) WHERE id=?').run(status, at, control?.reason ?? null, runId);
+      this.bump();
+    } else if (kind === 'run-start') this.bump();
+  }
+  event(runId: string, event: Record<string, unknown>) { this.db.transaction(() => this.addEvent(runId, event)).immediate(); }
+  *runExport(runId: string, inline = false): Generator<string> {
+    const run = this.db.prepare('SELECT * FROM runs WHERE id=?').get(runId);
+    if (!run) throw new Error('运行不存在。');
+    yield JSON.stringify({ record: 'run', ...run as object }) + '\n';
+    for (const event of this.db.prepare('SELECT seq,body_json FROM events WHERE run_id=? ORDER BY seq').all(runId)) {
+      const row = event as { seq: number; body_json: string }; const body = JSON.parse(row.body_json);
+      yield JSON.stringify({ record: 'event', seq: row.seq, ...(inline ? this.assets.hydrate(body) as object : body) }) + '\n';
+    }
+  }
+  *sessionExport(sessionId: string, inline = false): Generator<string> {
+    const session = this.db.prepare('SELECT * FROM sessions WHERE id=?').get(sessionId);
+    if (!session) throw new Error('会话不存在。');
+    yield JSON.stringify({ record: 'session', ...session as object }) + '\n';
+    for (const row of this.db.prepare('SELECT body_json FROM messages WHERE session_id=? ORDER BY position').all(sessionId)) {
+      const body = JSON.parse((row as { body_json: string }).body_json);
+      yield JSON.stringify({ record: 'message', message: inline ? this.assets.hydrate(body) : displayAssets(body) }) + '\n';
+    }
+    for (const run of this.db.prepare('SELECT id FROM runs WHERE session_id=? ORDER BY started_at,rowid').all(sessionId)) yield* this.runExport((run as { id: string }).id, inline);
+    for (const attachment of this.assets.forSession(sessionId)) yield JSON.stringify({ record: 'attachment', ...attachment, url: `/api/attachments/${attachment.id}` }) + '\n';
+  }
+  capabilities() { return this.db.prepare('SELECT sqlite_version() sqlite,vec_version() vector').get(); }
+  close() { this.db.close(); }
 }
 
-export function saveSessionMessages(id: string, model: string, messages: ChatUIMessage[]) {
-  return serialized(async () => {
-    const history = await load();
-    const previous = history.sessions.find(session => session.id === id);
-    const session: ChatSession = { ...previous, id, model, messages };
-    history.sessions = [session, ...history.sessions.filter(item => item.id !== id)];
-    history.active = id;
-    await save(history);
-  });
+const runtime = globalThis as typeof globalThis & { rolloutStores?: Map<string, RolloutStore> };
+export function getStore() {
+  const directory = resolve(process.env.AGENT_DATA_DIRECTORY || resolve(process.cwd(), 'data'));
+  const stores = runtime.rolloutStores ??= new Map();
+  let store = stores.get(directory);
+  if (!store) { store = new RolloutStore(directory); stores.set(directory, store); }
+  return store;
 }
-
-export function appendRunEvent(runId: string, event: Record<string, unknown>) {
-  if (!/^[\w-]{1,100}$/.test(runId)) throw new Error('无效运行 ID');
-  return serialized(async () => {
-    const logs = resolve(directory, 'runs');
-    await mkdir(logs, { recursive: true });
-    await appendFile(resolve(logs, `${runId}.jsonl`), JSON.stringify(withoutImages({ at: new Date().toISOString(), ...event })) + '\n', 'utf8');
-  });
-}
+export async function readHistory() { return getStore().history(); }
+export async function saveHistoryMetadata(history: ChatHistory) { getStore().metadata(history); }
+export async function saveSessionMessages(id: string, model: string, messages: ChatUIMessage[]) { getStore().messages(id, model, messages); }
+export async function appendRunEvent(runId: string, event: Record<string, unknown>) { getStore().event(runId, event); }
+export async function beginRun(runId: string, sessionId: string, model: string, messages: ChatUIMessage[], effort?: string, historyHead?: string) { getStore().beginRun(runId, sessionId, model, messages, effort, historyHead); }

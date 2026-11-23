@@ -92,6 +92,18 @@ button:disabled { cursor: default; }
 .send:not(:disabled):hover { background: #174e38; }
 .send:disabled { background: #dce8df; color: #496355; }
 .chat-notice { margin: 0 0 8px; color: #8d382c; font-size: 13px; }
+.export-link { color: #28664d; font-size: 12px; text-decoration: underline; flex-shrink: 0; }
+.tool-record { min-width: 0; width: 100%; }
+.tool-record > summary { cursor: pointer; width: fit-content; }
+.tool-record > p { margin-top: 6px; }
+.trace-json { max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 8px; background: #edf3ed; padding: 10px; color: #263b31; font-size: 12px; }
+.attachment-previews { display: grid; gap: 8px; }
+.attachment-previews img { display: block; max-width: 100%; max-height: 420px; object-fit: contain; border: 1px solid #dce6df; border-radius: 8px; }
+.attachment-picker { position: relative; cursor: pointer; flex-shrink: 0; color: #365d49; font-size: 12px; padding: 6px; }
+.attachment-picker input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.attachment-picker:has(input:disabled) { opacity: .5; cursor: default; }
+.pending-files { display: flex; flex-wrap: wrap; gap: 6px; }
+.pending-files button { max-width: 100%; overflow-wrap: anywhere; border: 1px solid #dce6df; border-radius: 6px; padding: 4px 7px; color: #365d49; font-size: 12px; }
 
 @media (max-width: 650px) {
   .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }

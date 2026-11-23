@@ -1,22 +1,27 @@
 import { createServer } from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
 import { resolve, join, dirname, basename } from 'node:path';
 import assert from 'node:assert/strict';
 const project = resolve(import.meta.dirname, '..');
 await mkdir(join(project, 'data'), { recursive: true });
 const fixture = await mkdtemp(join(project, 'data', 'integration-test-'));
 let requests = 0;
+let receivedImage = false;
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQ1sAAAAASUVORK5CYII=';
 const mock = createServer(async (req, res) => {
   let text = ''; for await (const chunk of req) text += chunk;
   const body = JSON.parse(text); requests++;
+  if (JSON.stringify(body.messages).includes(png)) receivedImage = true;
   const loop = body.messages.some(message => message.role === 'user' && JSON.stringify(message.content).includes('guard-loop'));
+  const sync = body.messages.some(message => message.role === 'user' && JSON.stringify(message.content).includes('sync-next'));
   const hasResult = body.messages.some(message => message.role === 'tool');
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const chunk = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
   if (loop) {
     chunk({ role: 'assistant', tool_calls: [{ index: 0, id: `fail-${requests}`, type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command: 'false' }) } }] });
     chunk({}, 'tool_calls');
+  } else if (sync) { chunk({ role: 'assistant', content: '跨端同步回复' }); chunk({}, 'stop');
   } else if (!hasResult) {
     chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'time-1', type: 'function', function: { name: 'getLocalTime', arguments: '{}' } }] });
     chunk({}, 'tool_calls');
@@ -27,13 +32,15 @@ await new Promise(resolve => mock.listen(0, '127.0.0.1', resolve));
 const mockPort = mock.address().port;
 // The server uses an isolated working/data directory. Next still loads the real
 // project by explicit directory; all model requests are overridden to localhost.
-const backend = spawn(process.execPath, [join(project, 'node_modules/next/dist/bin/next'), 'start', project, '--hostname', '127.0.0.1', '--port', '3027'], {
+const backendEnv = { ...process.env, DESKTOP_RUNTIME: '1', AGENT_DATA_DIRECTORY: join(fixture, 'data'), LLM_BASE_URL: `http://127.0.0.1:${mockPort}/v1`, LLM_API_KEY: 'fixture-only', LLM_MODEL: 'fixture', HTTPS_PROXY: '', RELAY_HTTPS_PROXY: '', NEXT_TELEMETRY_DISABLED: '1' };
+const backend = spawn(process.execPath, [join(project, 'node_modules/next/dist/bin/next'), process.env.SMOKE_DEV === '1' ? 'dev' : 'start', project, '--hostname', '127.0.0.1', '--port', '3027'], {
   cwd: project,
-  env: { ...process.env, DESKTOP_RUNTIME: '1', AGENT_DATA_DIRECTORY: join(fixture, 'data'), LLM_BASE_URL: `http://127.0.0.1:${mockPort}/v1`, LLM_API_KEY: 'fixture-only', LLM_MODEL: 'fixture', HTTPS_PROXY: '', RELAY_HTTPS_PROXY: '', NEXT_TELEMETRY_DISABLED: '1' },
+  env: { ...backendEnv, DESKTOP_RUNTIME: process.env.SMOKE_DEV === '1' ? '0' : '1' },
   stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
 });
 let output = ''; backend.stdout.on('data', data => { output += data; }); backend.stderr.on('data', data => { output += data; });
 const origin = 'http://127.0.0.1:3027';
+const backends = [backend];
 try {
   for (let i = 0; i < 90; i++) {
     try { if ((await fetch(origin)).ok) break; } catch {}
@@ -42,16 +49,43 @@ try {
   }
   const denied = await fetch(`${origin}/api/history`, { headers: { Origin: 'https://example.com' } });
   assert.equal(denied.status, 403);
+  const form = new FormData(); form.append('file', new File([Buffer.from(png, 'base64')], 'fixture.png', { type: 'image/png' }));
+  const upload = await fetch(`${origin}/api/attachments`, { method: 'POST', headers: { Origin: origin }, body: form });
+  assert.equal(upload.status, 200, await upload.clone().text());
+  const file = await upload.json();
+  const image = await fetch(`${origin}${file.url}`, { headers: { Origin: origin } });
+  assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), Buffer.from(png, 'base64'));
   const session = { id: 'persistence-smoke', model: 'default/relay/fixture', messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: '现在几点了？' }] }] };
+  session.messages[0].parts.push(file);
   const response = await fetch(`${origin}/api/chat`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: session.id, model: session.model, messages: session.messages }) });
   const stream = await response.text();
   assert.equal(response.status, 200, `${stream}\n${output}`);
   assert.ok(stream.includes('本地持久化自检完成'), stream);
   const saved = await fetch(`${origin}/api/history`, { headers: { Origin: origin } }).then(r => r.json());
   assert.ok(saved.sessions.some(s => s.id === session.id && s.messages.some(m => m.role === 'assistant')));
-  const files = await readdir(join(fixture, 'data/runs'));
-  const events = (await readFile(join(fixture, 'data/runs', files[0]), 'utf8')).trim().split('\n').map(JSON.parse);
-  for (const type of ['run-start', 'tool-start', 'tool-end', 'step-end', 'run-end']) assert.ok(events.some(e => e.event === type), type);
+  const restored = saved.sessions.find(s => s.id === session.id);
+  assert.deepEqual(restored.messages.map(m => m.role), ['user', 'assistant']);
+  assert.ok(restored.messages.every(m => m.id.length > 0));
+  const eventsResponse = await fetch(`${origin}/api/runs/${restored.lastRunId}`, { headers: { Origin: origin } });
+  assert.equal(eventsResponse.status, 200);
+  const records = (await eventsResponse.text()).trim().split('\n').map(JSON.parse);
+  const events = records.filter(record => record.record === 'event');
+  for (const type of ['run-start', 'tool-start', 'tool-end', 'step-end', 'ui-chunk', 'run-end']) assert.ok(events.some(e => e.event === type), type);
+  assert.equal(records[0].status, 'completed');
+  assert.equal(restored.running, false);
+  assert.equal(restored.messages[0].parts[1].url, file.url);
+  assert.equal(receivedImage, true, 'attachment reference must be hydrated for the model');
+  const exportResponse = await fetch(`${origin}/api/history/export?sessionId=${session.id}&inline=1`, { headers: { Origin: origin } });
+  assert.equal(exportResponse.status, 200);
+  const exported = await exportResponse.text();
+  assert.ok(exported.includes(png) && exported.includes('"record":"attachment"'));
+  const metadata = await fetch(`${origin}/api/history`, { headers: { Origin: origin } });
+  const cached = await fetch(`${origin}/api/history`, { headers: { Origin: origin, 'If-None-Match': metadata.headers.get('etag') } });
+  assert.equal(cached.status, 304);
+  const stale = await fetch(`${origin}/api/chat`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: session.id, model: session.model, messages: [...session.messages, { id: 'stale', role: 'user', parts: [{ type: 'text', text: 'stale' }] }] }) });
+  assert.equal(stale.status, 409);
   assert.equal(requests, 2);
   const loopResponse = await fetch(`${origin}/api/chat`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'guard-smoke', model: session.model,
     messages: [{ id: 'loop-u1', role: 'user', parts: [{ type: 'text', text: 'guard-loop' }] }] }) });
@@ -61,11 +95,44 @@ try {
   assert.equal(requests, 5);
   const loopSaved = await fetch(`${origin}/api/history`, { headers: { Origin: origin } }).then(r => r.json());
   assert.ok(loopSaved.sessions.find(s => s.id === 'guard-smoke').messages.some(m => m.metadata?.control?.reason === 'repeated-failure'));
+  const second = spawn(process.execPath, [join(project, 'node_modules/next/dist/bin/next'), 'start', project, '--hostname', '127.0.0.1', '--port', '3028'], { cwd: project, env: backendEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  backends.push(second);
+  second.stdout.on('data', data => { output += data; }); second.stderr.on('data', data => { output += data; });
+  for (let n = 0; n < 90; n++) {
+    try { if ((await fetch('http://127.0.0.1:3028')).ok) break; } catch {}
+    if (second.exitCode !== null) throw new Error(output);
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  const otherHistory = await fetch('http://127.0.0.1:3028/api/history', { headers: { Origin: 'http://127.0.0.1:3028' } }).then(r => r.json());
+  assert.equal(otherHistory.revision, loopSaved.revision);
+  assert.deepEqual(otherHistory.sessions, loopSaved.sessions);
+  // Optional interactive render check: launch the Electron test from the Windows
+  // shell, outside a headless Node job. It writes its result in the fixture.
+  if (process.env.UI_SMOKE_EXTERNAL === '1') {
+    const profile = join(fixture, 'electron-profile'); await mkdir(profile);
+    await writeFile(join(project, 'data/sqlite-ui-ready.json'), JSON.stringify({ profile, origins: [origin, 'http://127.0.0.1:3028'] }));
+    console.log('READY: external Electron UI test');
+    let result;
+    for (let n = 0; n < 900; n++) {
+      result = await readFile(join(profile, 'result.json'), 'utf8').then(JSON.parse).catch(() => undefined);
+      if (result) break;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.equal(result?.passed, true, result?.error || 'External UI test did not finish');
+    assert.equal(requests, 6);
+    const synced = await fetch(`${origin}/api/history`, { headers: { Origin: origin } }).then(r => r.json());
+    const conversation = synced.sessions.find(s => s.id === session.id).messages;
+    assert.deepEqual(conversation.map(m => m.role), ['user', 'assistant', 'user', 'assistant']);
+    assert.equal(new Set(conversation.map(m => m.id)).size, 4);
+    assert.ok(conversation[1].parts.some(part => part.text?.includes('本地持久化自检完成')));
+    assert.ok(conversation[3].parts.some(part => part.text?.includes('跨端同步回复')));
+    console.log('PASS: two real UI windows at different origins auto-sync SQLite, restore images and do not write localStorage');
+  }
   await writeFile(join(project, 'data', 'persistence-smoke-result.json'), JSON.stringify({ passed: true, model: 'local mock', modelCalls: requests, realTool: 'getLocalTime', events: events.map(e => e.event) }, null, 2));
-  console.log('PASS: real Next route + local mock model + real time/Bash tools + disk history/events + origin rejection + guard pause metadata');
+  console.log('PASS: Next route + mock model + real time/Bash tools + SQLite history/events + attachments/model hydration + JSONL export + ETag + stale request rejection + guard metadata');
 } finally {
-  if (backend.pid && backend.exitCode === null) { try { execFileSync('taskkill.exe', ['/PID', String(backend.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {} }
+  for (const child of backends) if (child.pid && child.exitCode === null) { try { execFileSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {} }
   mock.closeAllConnections(); await new Promise(resolve => mock.close(resolve));
   if (dirname(fixture) !== join(project, 'data') || !basename(fixture).startsWith('integration-test-')) throw new Error('Unsafe cleanup');
-  await rm(fixture, { recursive: true, force: true });
+  await rm(fixture, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
 }

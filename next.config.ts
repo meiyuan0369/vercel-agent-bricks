@@ -5,6 +5,6 @@ export default {
   agentRules: false,
   devIndicators: false,
   poweredByHeader: false,
-  serverExternalPackages: ['bash-tool', 'just-bash'],
+  serverExternalPackages: ['bash-tool', 'just-bash', 'better-sqlite3', 'sqlite-vec'],
   typescript: { tsconfigPath: 'tsconfig.ui.json' },
 } satisfies NextConfig;

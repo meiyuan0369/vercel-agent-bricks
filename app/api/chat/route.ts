@@ -1,4 +1,4 @@
-import { APICallError, createAgentUIStreamResponse, RetryError } from 'ai';
+import { APICallError, createAgentUIStream, createUIMessageStreamResponse, RetryError } from 'ai';
 import { createWorkerBashWorkspace } from '../../../src/agent/bash-worker-workspace.ts';
 import { createLocalAgent } from '../../../src/agent/local-agent.ts';
 import { getWindowsMCPService } from '../../../src/agent/windows-mcp-service.ts';
@@ -6,9 +6,10 @@ import { supportedEfforts, type ModelConnection } from '../../../src/agent/model
 import type { ChatMessageMetadata } from '../../chat-message.tsx';
 import { connectChatModel } from '../../chat-models.ts';
 import { randomUUID } from 'node:crypto';
-import { appendRunEvent, saveSessionMessages } from '../../../src/storage/chat-store.ts';
+import { appendRunEvent, beginRun, getStore, HistoryConflict, saveSessionMessages, validHistory } from '../../../src/storage/chat-store.ts';
 import type { ChatUIMessage } from '../../chat-message.tsx';
 import { GuardStoppedError, type GuardSummary } from '../../../src/agent/run-guard.ts';
+import { recordUIStream } from '../../../src/storage/record-ui-stream.ts';
 
 export const runtime = 'nodejs';
 
@@ -61,7 +62,18 @@ export async function POST(request: Request) {
   const startedAt = performance.now();
   const requestedModel = body.model;
   const sessionId = 'id' in body && typeof body.id === 'string' && /^[\w-]{1,100}$/.test(body.id) ? body.id : randomUUID();
+  if (!validHistory({ active: sessionId, sessions: [{ id: sessionId, model: body.model, messages: body.messages }] })) {
+    return new Response('消息格式无效。', { status: 400 });
+  }
   const runId = randomUUID();
+  let runStarted = false;
+  let endDetails: Record<string, unknown> | undefined;
+  let finalized = false;
+  const finishRun = async (fallback?: Record<string, unknown>) => {
+    if (finalized) return;
+    finalized = true;
+    await appendRunEvent(runId, { event: 'run-end', ...(endDetails ?? { outcome: { status: 'unknown' } }), ...fallback, elapsedMs: performance.now() - startedAt });
+  };
   let stepNumber = 0;
   let control: GuardSummary | undefined;
 
@@ -70,20 +82,23 @@ export async function POST(request: Request) {
     workspace?.dispose();
   };
   try {
-    await saveSessionMessages(sessionId, body.model, body.messages as ChatUIMessage[]);
-    await appendRunEvent(runId, { event: 'run-start', sessionId, model: body.model, effort });
+    await beginRun(runId, sessionId, body.model, body.messages as ChatUIMessage[], effort,
+      'historyHead' in body && typeof body.historyHead === 'string' ? body.historyHead : undefined);
+    runStarted = true;
+    const uiMessages = getStore().assets.hydrate(body.messages) as ChatUIMessage[];
     workspace = await createWorkerBashWorkspace(request.signal);
     const mcpStartedAt = performance.now();
     const windows = await getWindowsMCPService();
     request.signal.throwIfAborted();
     const mcpInitMs = performance.now() - mcpStartedAt;
-    const response = await createAgentUIStreamResponse({
+    const agentStream = await createAgentUIStream({
       agent: createLocalAgent(connection, process.cwd(), effort, reasoningSummary, workspace.tools, windows.tools,
         async (event, details) => {
           if (event === 'guard-update') control = details.control as GuardSummary;
           await appendRunEvent(runId, { event, ...details });
         }, windows.onTakeover),
-      uiMessages: body.messages,
+      uiMessages,
+      generateMessageId: randomUUID,
       abortSignal: request.signal,
       sendReasoning: true,
       onStepEnd: async step => {
@@ -98,11 +113,11 @@ export async function POST(request: Request) {
       },
       onEnd: async ({ messages, isAborted, isCancelled, finishReason, outcome }) => {
         await saveSessionMessages(sessionId, requestedModel, messages as ChatUIMessage[]);
-        await appendRunEvent(runId, { event: 'run-end', isAborted, isCancelled, finishReason, outcome, control, elapsedMs: performance.now() - startedAt });
+        endDetails = { isAborted, isCancelled, finishReason, outcome, control };
       },
       messageMetadata: ({ part }): ChatMessageMetadata | undefined => {
-        if (part.type === 'start') return { reasoningSource, mcpInitMs, mcpReused: windows.reused };
-        if (part.type === 'finish' || part.type === 'abort') return { elapsedMs: performance.now() - startedAt, mcpInitMs, mcpReused: windows.reused, control };
+        if (part.type === 'start') return { runId, reasoningSource, mcpInitMs, mcpReused: windows.reused };
+        if (part.type === 'finish' || part.type === 'abort') return { runId, elapsedMs: performance.now() - startedAt, mcpInitMs, mcpReused: windows.reused, control };
         if (control) return { control };
       },
       onError: error => {
@@ -110,6 +125,8 @@ export async function POST(request: Request) {
         return describeModelError(error, connection);
       },
     });
+    const recording = recordUIStream(agentStream, runId, sessionId, requestedModel);
+    const response = createUIMessageStreamResponse({ stream: recording.stream });
     if (!response.body) {
       await dispose();
       return response;
@@ -120,25 +137,32 @@ export async function POST(request: Request) {
         try {
           const chunk = await reader.read();
           if (chunk.done) {
+            await recording.persisted;
+            await finishRun();
             await dispose();
             controller.close();
           } else {
             controller.enqueue(chunk.value);
           }
         } catch (error) {
+          await recording.persisted.catch(() => {});
+          await finishRun({ outcome: { status: 'failed' } }).catch(() => {});
           await dispose();
           controller.error(error);
         }
       },
       async cancel(reason) {
         await dispose();
-        await reader.cancel(reason);
+        await reader.cancel(reason).catch(() => {});
+        await recording.persisted.catch(() => {});
+        await finishRun({ isCancelled: true });
       },
     });
     return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
   } catch (error) {
     await dispose();
-    await appendRunEvent(runId, { event: 'initialization-error', message: error instanceof Error ? error.message : '未知错误' }).catch(() => {});
+    if (error instanceof HistoryConflict) return new Response(error.message, { status: 409 });
+    if (runStarted) await appendRunEvent(runId, { event: 'initialization-error', message: error instanceof Error ? error.message : '未知错误' }).catch(() => {});
     console.error('本机 Agent 初始化失败。', error instanceof Error ? error.message : '未知错误');
     return new Response('本机 Agent 初始化失败，请检查 Windows-MCP 源码目录及 .venv 环境，再查看终端日志。', { status: 503 });
   }
