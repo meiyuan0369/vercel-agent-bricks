@@ -1,0 +1,8 @@
+{
+  "name": "local-agent-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local Windows shell for the Vercel AI SDK learning project",
+  "author": "Local Agent Project",
+  "main": "main.cjs"
+}

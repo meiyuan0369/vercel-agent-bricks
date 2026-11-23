@@ -7,9 +7,10 @@ import { Shimmer } from '@/components/ai-elements/shimmer';
 import type { ReasoningEffort } from '../src/agent/model-routing.ts';
 import { ChatMessage, type ChatUIMessage } from './chat-message.tsx';
 import type { ChatModelOption } from './chat-models.ts';
+import type { ChatSession, ChatHistory } from '../src/storage/chat-store.ts';
+import { withoutImages } from '../lib/storage-sanitize.ts';
 
-type Session = { id: string; model: string; messages: ChatUIMessage[]; textHistoryThrough?: string; effort?: ReasoningEffort };
-type ChatHistory = { sessions: Session[]; active: string };
+type Session = ChatSession;
 
 const storageKey = 'windows-assistant.chats.v1';
 const chatTransport = new DefaultChatTransport<ChatUIMessage>({
@@ -53,31 +54,56 @@ export function ChatWorkspace({ models }: { models: ChatModelOption[] }) {
   const [storageError, setStorageError] = useState('');
   const [busy, setBusy] = useState(false);
   const defaultModel = models[0]?.id ?? '';
+  const saveQueue = useRef(Promise.resolve());
 
   useEffect(() => {
-    try {
-      const data = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as ChatHistory | null;
+    let cancelled = false;
+    void (async () => {
+      const response = await fetch('/api/history', { cache: 'no-store' });
+      if (!response.ok) throw new Error(await response.text());
+      let data = await response.json() as ChatHistory | null;
+      // Import browser-only sessions by id, retaining existing server versions.
+      // Leave the old browser copy untouched as a migration backup.
+      try {
+        const legacy = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as ChatHistory | null;
+        if (legacy && Array.isArray(legacy.sessions)) {
+          const sessions = new Map((data?.sessions ?? []).map(session => [session.id, session]));
+          for (const session of legacy.sessions) {
+            if (typeof session?.id === 'string' && typeof session.model === 'string' && Array.isArray(session.messages) &&
+                session.messages.length && !sessions.has(session.id)) sessions.set(session.id, session);
+          }
+          data = { sessions: [...sessions.values()], active: data?.active || legacy.active };
+        }
+      } catch { /* Existing disk data remains authoritative. */ }
       if (data && Array.isArray(data.sessions) && data.sessions.length && data.sessions.every(session => (
         typeof session?.id === 'string' && typeof session.model === 'string' && Array.isArray(session.messages)
       ))) {
         const active = data.sessions.some(session => session.id === data.active) ? data.active : data.sessions[0].id;
-        setHistory({ sessions: data.sessions, active });
+        // Persisted screenshots are intentionally omitted. Replay restored
+        // turns as portable text; fresh turns retain full tool context in RAM.
+        if (!cancelled) setHistory({ sessions: data.sessions.map(session => ({
+          ...session, textHistoryThrough: session.messages.at(-1)?.id,
+        })), active });
         return;
       }
-    } catch {
-      setStorageError('无法读取浏览器中的聊天记录。');
-    }
-    const session = newSession(defaultModel);
-    setHistory({ sessions: [session], active: session.id });
+      const session = newSession(defaultModel);
+      if (!cancelled) setHistory({ sessions: [session], active: session.id });
+    })().catch(error => { if (!cancelled) setStorageError(`无法加载本地历史：${error.message}`); });
+    return () => { cancelled = true; };
   }, [defaultModel]);
 
   useEffect(() => {
     if (!history) return;
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(history));
-    } catch {
-      setStorageError('浏览器无法保存更多聊天记录。本次聊天仍可继续。');
-    }
+    const timer = setTimeout(() => {
+      saveQueue.current = saveQueue.current.catch(() => {}).then(async () => {
+        const response = await fetch('/api/history', {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(withoutImages(history)),
+        });
+        if (!response.ok) throw new Error(await response.text());
+        setStorageError('');
+      }).catch(error => setStorageError(`本地保存失败：${error.message}`));
+    }, 300);
+    return () => clearTimeout(timer);
   }, [history]);
 
   const saveMessages = useCallback((id: string, messages: ChatUIMessage[]) => {
@@ -132,7 +158,7 @@ export function ChatWorkspace({ models }: { models: ChatModelOption[] }) {
             >{titleFor(item)}</button>
           ))}
         </nav>
-        <div className="sidebar-footer"><span aria-hidden="true" />本机浏览器保存</div>
+        <div className="sidebar-footer"><span aria-hidden="true" />本机文件保存 · data/chats.json</div>
       </aside>
 
       {session ? <ChatPanel
@@ -144,7 +170,7 @@ export function ChatWorkspace({ models }: { models: ChatModelOption[] }) {
         changeEffort={changeEffort}
         saveMessages={saveMessages}
         onBusyChange={setBusy}
-      /> : <section className="chat-panel initial-loading" aria-busy="true">正在加载对话…</section>}
+      /> : <section className="chat-panel initial-loading" aria-busy={!storageError}>{storageError || '正在加载对话…'}</section>}
     </main>
   );
 }

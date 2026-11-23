@@ -17,9 +17,15 @@
     "esModuleInterop": true,
     "resolveJsonModule": true,
     "paths": {
-      "cn": ["./lib/utils.ts"],
-      "@/registry/default/ui/*": ["./components/ui/*"],
-      "@/registry/new-york-v4/ui/*": ["./components/ui/*"],
+      "cn": [
+        "./lib/utils.ts"
+      ],
+      "@/registry/default/ui/*": [
+        "./components/ui/*"
+      ],
+      "@/registry/new-york-v4/ui/*": [
+        "./components/ui/*"
+      ],
       "@/*": [
         "./*"
       ]
@@ -39,7 +45,9 @@
     "app/**/*.tsx",
     "components/**/*.tsx",
     ".next/types/**/*.ts",
-    ".next/dev/types/**/*.ts"
+    ".next/dev/types/**/*.ts",
+    ".next-desktop/types/**/*.ts",
+    ".next-desktop/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

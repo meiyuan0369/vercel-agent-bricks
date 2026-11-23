@@ -1,0 +1,11 @@
+{
+  "appId": "local.windows.agent.learning",
+  "productName": "LocalAgent",
+  "electronVersion": "45.4.1",
+  "directories": { "output": "dist-desktop/release", "app": "desktop" },
+  "files": ["main.cjs", "workspace.local.json", "package.json", "!**/node_modules/**/*"],
+  "npmRebuild": false,
+  "nodeGypRebuild": false,
+  "win": { "target": ["portable"], "signAndEditExecutable": false },
+  "artifactName": "LocalAgent-${version}-${arch}.${ext}"
+}

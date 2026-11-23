@@ -2,5 +2,9 @@ node_modules/
 .env
 .env.*
 .next/
+.next-desktop/
 .weixin/
 next-env.d.ts
+data/
+dist-desktop/
+desktop/workspace.local.json

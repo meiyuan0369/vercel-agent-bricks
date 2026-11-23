@@ -5,6 +5,9 @@ import { getWindowsMCPService } from '../../../src/agent/windows-mcp-service.ts'
 import { supportedEfforts, type ModelConnection } from '../../../src/agent/model-routing.ts';
 import type { ChatMessageMetadata } from '../../chat-message.tsx';
 import { connectChatModel } from '../../chat-models.ts';
+import { randomUUID } from 'node:crypto';
+import { appendRunEvent, saveSessionMessages } from '../../../src/storage/chat-store.ts';
+import type { ChatUIMessage } from '../../chat-message.tsx';
 
 export const runtime = 'nodejs';
 
@@ -54,27 +57,51 @@ export async function POST(request: Request) {
   const reasoningSummary = efforts.length > 0 && effort !== 'none' ? 'auto' : undefined;
   const reasoningSource = reasoningSummary ? 'summary' : 'provider';
   const startedAt = performance.now();
+  const requestedModel = body.model;
+  const sessionId = 'id' in body && typeof body.id === 'string' && /^[\w-]{1,100}$/.test(body.id) ? body.id : randomUUID();
+  const runId = randomUUID();
+  let stepNumber = 0;
 
   let workspace: Awaited<ReturnType<typeof createWorkerBashWorkspace>> | undefined;
   const dispose = async () => {
     workspace?.dispose();
   };
   try {
+    await saveSessionMessages(sessionId, body.model, body.messages as ChatUIMessage[]);
+    await appendRunEvent(runId, { event: 'run-start', sessionId, model: body.model, effort });
     workspace = await createWorkerBashWorkspace(request.signal);
     const mcpStartedAt = performance.now();
     const windows = await getWindowsMCPService();
     request.signal.throwIfAborted();
     const mcpInitMs = performance.now() - mcpStartedAt;
     const response = await createAgentUIStreamResponse({
-      agent: createLocalAgent(connection, process.cwd(), effort, reasoningSummary, workspace.tools, windows.tools),
+      agent: createLocalAgent(connection, process.cwd(), effort, reasoningSummary, workspace.tools, windows.tools,
+        (event, details) => appendRunEvent(runId, { event, ...details })),
       uiMessages: body.messages,
       abortSignal: request.signal,
       sendReasoning: true,
+      onStepEnd: async step => {
+        await appendRunEvent(runId, {
+          event: 'step-end', step: ++stepNumber, finishReason: step.finishReason,
+          text: step.text, reasoning: step.reasoning, usage: step.usage,
+          toolCalls: step.toolCalls, toolResults: step.toolResults,
+        });
+      },
+      onUIMessageStepEnd: async ({ messages }) => {
+        await saveSessionMessages(sessionId, requestedModel, messages as ChatUIMessage[]);
+      },
+      onEnd: async ({ messages, isAborted, isCancelled, finishReason, outcome }) => {
+        await saveSessionMessages(sessionId, requestedModel, messages as ChatUIMessage[]);
+        await appendRunEvent(runId, { event: 'run-end', isAborted, isCancelled, finishReason, outcome, elapsedMs: performance.now() - startedAt });
+      },
       messageMetadata: ({ part }): ChatMessageMetadata | undefined => {
         if (part.type === 'start') return { reasoningSource, mcpInitMs, mcpReused: windows.reused };
         if (part.type === 'finish') return { elapsedMs: performance.now() - startedAt, mcpInitMs, mcpReused: windows.reused };
       },
-      onError: error => describeModelError(error, connection),
+      onError: error => {
+        void appendRunEvent(runId, { event: 'stream-error', message: describeModelError(error, connection) }).catch(() => {});
+        return describeModelError(error, connection);
+      },
     });
     if (!response.body) {
       await dispose();
@@ -104,6 +131,7 @@ export async function POST(request: Request) {
     return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
   } catch (error) {
     await dispose();
+    await appendRunEvent(runId, { event: 'initialization-error', message: error instanceof Error ? error.message : '未知错误' }).catch(() => {});
     console.error('本机 Agent 初始化失败。', error instanceof Error ? error.message : '未知错误');
     return new Response('本机 Agent 初始化失败，请检查 Windows-MCP 源码目录及 .venv 环境，再查看终端日志。', { status: 503 });
   }

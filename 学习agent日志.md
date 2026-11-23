@@ -20,10 +20,15 @@
 - 2026-11-22：下载 Windows-MCP 0.9.0 源码，以独立 Python 3.14 环境可编辑安装。用官方 @ai-sdk/mcp 接入 21 个真实 Windows 工具，验证网页工具循环和本机 Python 计算。
 - 2026-11-23：网页每条助手回复显示 Windows-MCP 初始化耗时，计量连接开始到工具发现完成，供后续连接复用实验对照。
 - 2026-11-23：网页在同一后端进程内复用 Windows-MCP 连接与工具列表，显示初始化/复用计时，验证并发初始化去重、热重载和失效后重连。
+- 2026-11-23：接入 Electron 45.4.1 桌面入口，保留现有 Vercel UI 和 Agent。网页与桌面对话写入本机 JSON，工具与模型事件写入 JSONL，暂不保存截图。验证打包 exe、真实路由的模拟模型工具循环及跨进程存储。
 
 # 项目结构
 
 日常使用 `npm run ui`，由一个 Next.js 进程在 `127.0.0.1:3000` 提供网页和同源 `/api/chat`。Agent 在处理请求时由后端创建，网页和 Agent 之间无需再启动单独的服务。`npm run chat` 保留为独立的终端入口，可用来学习 `agent.stream()`、验证模型连接和排查工具问题。
+
+桌面入口可双击 `dist-desktop/release/win-unpacked/LocalAgent.exe`，也可 `npm run desktop`。它自动启动独立的本机后台，使用随机端口和 `.next-desktop` 构建目录，保留原网页开发服务。关闭窗口隐藏到托盘，显式退出才停止其后台。配置继续读取项目 `.env`。第一版依赖本机项目、Node 和 Windows-MCP，不是可随意复制到其他电脑的独立软件。使用说明见 `desktop/README.md`。
+
+网页与桌面历史保存到 `data/chats.json`，执行事件保存到 `data/runs/<运行ID>.jsonl`。后端每个模型步骤落盘，记录工具开始、返回、模型输出、用量及流结束。截图数据暂用文字占位，重启后旧对话按文字续接，需要时重新观察现场。旧浏览器独有记录需在原浏览器刷新原助手页面迁移，原 localStorage 保留备份。当前只实现会话持久化和执行记录，未接入任务级断点恢复或 RAG。
 
 微信首次使用时运行 `npm run weixin:login` 并扫码，之后用 `npm run weixin` 启动本机监听。微信会话中的 `/ping` 用于验证连接，普通文字交给共享 Agent。每轮用户和助手的原文写入 `.weixin/history.json`，监听重启后载入。
 
@@ -43,11 +48,13 @@ Windows-MCP 源码位于同级 `D:\document\job\Windows-MCP`，版本 0.9.0、�
 vercel-ai-sdk-cli/
 ├── app/                              Next.js 网页和本机 API
 │   ├── api/
-│   │   └── chat/
-│   │       └── route.ts              [AI 编写] 验证模型与推理强度，用官方 createAgentUIStreamResponse 返回消息和执行事件
+│   │   ├── chat/
+│   │   │   └── route.ts              [AI 编写] 官方消息流，逐步保存对话和工具/模型事件
+│   │   └── history/
+│   │       └── route.ts              [AI 编写] 本机文件历史读写入口，校验请求来源
 │   ├── chat-message.tsx              [AI 编写] 用官方 Message 渲染回复，展示可展开的模型调用、工具进度、推理文本和用时
 │   ├── chat-models.ts                [AI 编写] 提供网页模型和强度选项，分别配置官方线路和中转站的代理
-│   ├── chat-workspace.tsx            [AI 编写] 使用官方 useChat，管理会话、模型切换、底部输入控件和浏览器历史
+│   ├── chat-workspace.tsx            [AI 编写] 官方 useChat、模型切换、文件历史读写及旧浏览器记录迁移
 │   ├── globals.css                   [AI 编写] 页面样式与 Streamdown 插件的 Tailwind 扫描配置
 │   ├── layout.tsx                    [AI 编写] 页面外层、页面标题和 KaTeX 样式导入
 │   └── page.tsx                      [AI 编写] 网页入口，读取本机模型配置并加载聊天界面
@@ -64,6 +71,7 @@ vercel-ai-sdk-cli/
 │       └── tooltip.tsx               [shadcn/ui 官方] 为消息操作提供提示
 ├── lib/                              应用内的辅助代码
 │   ├── normalize-math.ts             [AI 编写] 显示时适配 GPT 的 LaTeX 分隔符，保留消息原文
+│   ├── storage-sanitize.ts           [AI 编写] 保存前剔除图片载荷并遮盖已知密钥字段
 │   └── utils.ts                      [AI 编写] 合并样式类名，供官方 UI 组件使用
 ├── src/                              共享 Agent、终端与微信入口
 │   ├── agent/
@@ -79,6 +87,9 @@ vercel-ai-sdk-cli/
 │   │   └── web-search.ts             [AI 编写] 用官方 Tavily Search API 搜索公开网页，返回标题、链接和片段
 │   ├── cli/
 │   │   └── chat.ts                   [AI 编写] npm run chat 入口，支持终端对话、模型切换、推理强度和流式输出
+│   ├── storage/
+│   │   ├── chat-store.ts             [AI 编写] JSON 历史、JSONL 日志、临时文件替换及进程间锁
+│   │   └── local-request.ts          [AI 编写] 限定文件历史 API 的本机同源请求
 │   └── weixin/
 │       ├── channel.ts                [AI 编写] 用 Vercel Chat SDK 和社区微信适配器接收绑定账号的私聊并回复
 │       ├── credentials.ts            [AI 编写] 按别名隔离凭据，验证扫码账号并阻止账号重复绑定
@@ -86,6 +97,25 @@ vercel-ai-sdk-cli/
 │       ├── login.ts                  [AI 编写] 为个人账号或指定好友生成临时二维码并保存凭据
 │       ├── run.ts                    [AI 编写] 启动指定微信账号的监听，载入独立对话历史
 │       └── transport.ts              [AI 编写] 限定 iLink 请求目标，独立于模型线路配置网络
+├── desktop/                          Electron 桌面连接与构建代码，均为应用自有代码
+│   ├── main.cjs                      [AI 编写] 窗口、托盘、后台启停、单实例和本地自检
+│   ├── start.mjs                     [AI 编写] npm run desktop 启动入口
+│   ├── pack.mjs                      [AI 编写] 构建独立 Next.js 后台并调用官方打包工具
+│   ├── install-runtime.mjs           [AI 编写] 使用现有代理下载官方 Electron 并校验 SHA-256
+│   ├── builder.json                  [项目配置] electron-builder 的 Windows 构建配置
+│   ├── package.json                  [项目配置] 最小桌面壳清单，避免复制 Agent 的全部 npm 依赖
+│   ├── workspace.local.json          [打包生成] 本机项目与 Node 路径，无密钥，Git 忽略
+│   └── README.md                     [项目文档] 启动、更新、数据和第一版边界
+├── tests/
+│   ├── storage.test.mjs              [AI 编写] 持久化、跨进程写入、图片剔除和损坏保护测试
+│   └── chat-persistence-smoke.mjs     [AI 编写] 模拟模型加真实工具验证路由、历史和日志
+├── data/                             [本机生成] 业务数据与运行日志，Git 忽略
+│   ├── chats.json                    [应用生成] 网页和桌面会话，不受 localStorage 容量限制
+│   ├── runs/                        [应用生成] 每轮运行的 JSONL 事件日志
+│   ├── desktop.log                   [应用生成] 桌面后台输出
+│   ├── electron-cache/               [下载缓存] 已校验的官方 Electron ZIP
+│   └── persistence-smoke-result.json [测试生成] 模拟模型/真实工具的测试摘要
+├── dist-desktop/                     [构建生成] release/win-unpacked 中的 exe、DLL 和 resources
 ├── .weixin/                           [本机生成] 微信本地数据，已加入 Git 忽略规则
 │   ├── credentials.json              [扫码生成] 个人微信绑定凭据
 │   ├── history.json                  [收到普通消息并生成回复后创建] 个人微信对话原文
@@ -105,6 +135,7 @@ vercel-ai-sdk-cli/
 ├── 学习agent日志.md                  [项目文档] 记录学习节点、项目结构与源码来源
 ├── .git/                             [Git 生成] 版本库内部数据
 ├── .next/                            [Next.js 生成] 网页编译产物、缓存与生成类型
+├── .next-desktop/                    [Next.js 生成] 桌面端独立构建与缓存
 └── node_modules/                     [npm 安装] Vercel AI SDK、React Hook、模型适配器、Streamdown 插件和 KaTeX 等依赖
 ```
 
@@ -193,7 +224,7 @@ getLocalTime 查询时间，readTextFile 读取限定范围的项目文件，web
   → 模型继续调用工具或给出回复
 ```
 
-当前 stopWhen 使用 stepCountIs(8)。它约束单轮 Agent 的模型调用步骤，具体是否继续由 SDK 的停止条件和工具结果决定。一轮中可能提出多个工具调用，所以“8 步”不能简单理解为“最多执行 8 个工具”。
+最初 stopWhen 使用 stepCountIs(8)，目前源码是 stepCountIs(40)。它约束单轮 Agent 的模型调用步骤，具体是否继续由 SDK 的停止条件和工具结果决定。一轮中可能提出多个工具调用，所以“8 步”不能简单理解为“最多执行 8 个工具”。本次桌面接入未修改循环上限。
 
 提高步数上限可以让任务继续探索，但也会增加时间和费用。任务卡住时还应检查工具结果、依赖关系和重复行为。
 
@@ -383,12 +414,12 @@ await agent.stream({
 
 | 入口 | 当前保存方式 | 重启后的情况 |
 | --- | --- | --- |
-| 网页 | 浏览器 localStorage | 同一浏览器配置和访问来源下可以恢复 |
+| 网页与 Electron 桌面 | 后端 data/chats.json，执行事件写入 data/runs | 重启后恢复文字、展示步骤，截图不保存 |
 | CLI | 进程内消息数组 | 进程结束后需要另行恢复 |
 | 个人微信 | .weixin/history.json，加本轮进程内消息 | 重启载入用户与助手的文字原文 |
 | 好友微信 | 各账号目录中的 history.json | 按绑定用户校验后载入 |
 
-localStorage 由浏览器管理，物理位置随浏览器、用户配置和系统变化。它没有自动写进项目目录。主机名和端口也属于访问来源的一部分，换用 localhost、127.0.0.1 或其他端口可能看到不同的存储。
+早期 localStorage 由浏览器管理，物理位置随浏览器、用户配置和系统变化。它没有自动写进项目目录。主机名和端口也属于访问来源的一部分，换用 localhost、127.0.0.1 或其他端口可能看到不同的存储。2026-11-23 已将当前网页与桌面历史迁到后端文件，localStorage 仅保留为旧记录迁移来源。
 
 微信文件目前保存双方文字。进程内还能保留当轮完整的 SDK 响应消息，重启时则按存下来的文字恢复。工具中间结果、变量和虚拟工作区文件需要各自的保存机制。
 
@@ -862,3 +893,82 @@ globalThis 上的状态属于本进程。重启后端需要重新连接，多个
 12. 当前项目哪些结果已经真实验证，哪些只做了调研或模拟测试。
 
 复习时尽量结合本项目中的一条消息、一个工具或一段错误日志回答。能解释输入、执行位置、状态变化和验证结果，再考虑扩大功能范围。
+
+## 20. 桌面入口与文件保存，哪些能力已经实现
+
+### exe 是入口，保存和执行仍靠后台
+
+Electron 显示现有网页，并管理本机 Next.js 后台。它提供桌面窗口和托盘，Vercel AI SDK 继续管理模型与工具，AI Elements 继续展示消息。当前 main.cjs 等是项目自己编写的接线代码，Electron 和打包工具来自官方 npm 包，官方 UI 组件未裁减。
+
+网页也可以驱动本机工作。早期历史丢失的瓶颈是 localStorage 容量及保存策略。只增加桌面壳、继续把完整截图和日志塞进 localStorage，仍可能遇到相同问题。
+
+当前每个模型步骤结束保存会话快照，工具开始/结束及步骤输出追加到 JSONL。后端负责消息正文，浏览器只合并模型与会话元数据，避免旧页面快照覆盖已经保存的新步骤。文件更新使用队列、跨进程锁、临时文件替换，损坏文件明确报错而不覆盖。
+
+关闭窗口只是隐藏，原任务仍由存活的后台处理。显式退出会停止该桌面实例的进程树。重新打开可以恢复已存对话；正在执行的任务没有自动恢复机制。代码中未增加无进展检测、子任务验收或 RAG，循环上限仍为当前的 40。
+
+### 这次接入的具体问题
+
+1. Electron 的 GitHub 运行时下载未使用项目代理，长时间等待。改用现有 HTTPS_PROXY 下载官方 ZIP，并按 npm 包附带的 SHA-256 校验，再从本地运行时打包。
+2. 已有网页占用了同一项目的 Next.js 开发锁。桌面改用独立 .next-desktop 目录和随机回环端口，保留原网页服务。
+3. 桌面壳只需要少量启动文件。打包工具可能向上查找并收集整个项目的 npm 依赖，因此明确排除 node_modules，最终 app.asar 约 8 KB，Agent 继续从现有项目加载。
+4. 临时便携包输出遇到文件占用。最终使用独立 release 输出目录生成标准应用文件夹。exe、DLL 和 resources 必须放在一起，后续重新打包应先退出桌面程序。
+
+最终 exe 已启动自检，确认页面渲染、历史接口 200、前端无 window.require，并正常退出。模拟模型通过真实聊天路由连续调用 getLocalTime 后生成回复，确认两次模型请求、工具开始与返回、两步结果及结束事件落盘。另通过跨进程并发写入、旧快照保护、损坏保护和图片载荷剔除测试。模拟验证不代表全部真实模型和桌面软件任务都已验收。
+
+## 21. 防循环、任务验收、恢复与 RAG 的调研
+
+调研日期为 2026-11-23。以下是方案与概念，除上节的文件持久化和事件记录外，均未安装或改变当前循环行为。
+
+### 成熟项目怎样控制无限尝试
+
+这些机制通常属于 Agent Harness 的执行控制，常用名字包括 Loop Detection、Stall Detection、Retry Policy 和 Circuit Breaker。它们分别对应重复调用检测、无进展检测、重试策略和熔断。没有一个名字代表能够完美识别所有无效尝试的标准模块。
+
+| 项目与证据 | 能学到的机制 | 需要保留的边界 |
+| --- | --- | --- |
+| eve 当前配置文档 | limits.sessionUsage 按 token 或可获得的费用检查，超限后在下一次模型调用前暂停，并允许继续或停止 | 预算控制不等于识别任务无进展；sessionTimeoutMs 管空闲会话，不是正在执行任务的总时长 |
+| OpenCode v1.18.35 源码 | doom_loop 对同类工具的相同参数做重复检查，进入权限处理 | 固定窗口与精确参数比较会漏掉 A/B 交替和坐标微变；该版本机制不能直接当成 V2 配置使用 |
+| Claude Code 当前 Hooks 文档 | Stop hook 可阻止提前结束，并通过 stop_hook_active 与连续续跑上限避免钩子自己无限续跑 | 当前文档的连续八次上限针对 Stop hook 续跑，工具调用会重置计数，不能解释为所有任务最多八步 |
+| Codex 开源执行循环 | 模型回复结束与工具循环由 harness 管理，CancellationToken 向运行任务传播取消 | 未找到能保证任意桌面任务都自动识别无进展的公开证据；OpenAI Agents SDK 的 maxTurns 也不是 Codex 的统一默认值 |
+
+来源：[eve 运行限制](https://eve.dev/docs/agent-config#runtime-limits)、[OpenCode 固定版本源码](https://github.com/anomalyco/opencode/blob/v1.18.35/packages/opencode/src/session/processor.ts)、[Claude Stop hooks](https://code.claude.com/docs/en/hooks#stop)、[Codex 任务循环](https://github.com/openai/codex/blob/main/codex-rs/core/src/tasks/regular.rs)。
+
+适合当前项目的方案是工具调用规范化后统计重复，加上子任务状态是否推进，再配预算与取消。规范化应忽略调用 ID 和无关时间戳，保留目标窗口、元素、文件和动作。重复截图可能是合理等待，换坐标点击可能仍是同一失败，因此不能只数相同 JSON 或比较整张截图哈希。
+
+以表情输入为例，先确认评论框，再尝试输入，再读回验证。如果始终不能确认输入成功，先变更策略，再暂停报告。规则由程序强制执行，模型协助解释、规划和语义判断。判断失败应区分等待用户、达到预算、工具异常、取消和任务已经验证完成。
+
+### 子任务验收叫什么，与恢复怎样配合
+
+通常可叫 Task Verification 或 Outcome Verification，中文为任务验证、结果验证。每个动作后的检查可以叫 Postcondition Check，完成标准可以叫 Acceptance Criteria。它是一种系统职责，不一定存在一个直接安装的同名 SDK。独立判断器常叫 Verifier 或 Evaluator，但离线评测与每次实际操作后的在线验证用途不同。
+
+例如“发布评论”，点击工具返回只是操作记录。发布后的评论或服务回执才是结果证据。状态可以是待执行、执行中、待验证、已验证、失败、被阻塞或结果未知。结果未知意味着没有足够证据，不能直接当成失败重发。
+
+验收负责判断结果，Persistence 负责保存记录，Checkpointing 负责保存可恢复的执行状态，Durable Execution 负责中断后的继续执行。它们可以组合，职责不同。比如评论已经发出、本地记录前崩溃，恢复后必须先查发布结果；检查点本身不能撤销或自动去重已经发生的外部操作。
+
+eve 使用 Workflow 保存步骤并支持等待后继续。其文档也说明，批处理检查点内的步骤中断后可能重跑，需要为有副作用的工具设计幂等或回查。LangGraph 用 Checkpointer 保存图状态，也需要选择持久后端，内存 Saver 重启后会丢失。 [eve 检查点](https://eve.dev/docs/agent-config#workflow-checkpoint-batching)、[LangGraph 持久化](https://docs.langchain.com/oss/javascript/langgraph/persistence)
+
+### 后台持久化、执行记录与 RAG 分别解决什么
+
+| 能力 | 回答的问题 | 例子 |
+| --- | --- | --- |
+| Persistence | 数据在哪里、重启还在不在 | 把完整对话存进 JSON 或 SQLite |
+| Tracing / Observability | 当时执行了什么、在哪里失败 | 查看第 12 步调用参数、结果和耗时 |
+| Checkpointing / Durable Execution | 中断后从哪里、以什么状态继续 | 从待验证的评论步骤恢复，先核实是否发出 |
+| RAG | 这次应该取哪些旧资料交给模型 | 从上千轮历史中找上周约定的命名规则 |
+
+RAG 可以检索已经保存的记录，但不会自动建立可靠日志、恢复正在执行的任务或判断评论是否成功。图片归档也不依赖 RAG，本阶段按用户要求暂不保存。先保存文本、来源 ID、会话与运行 ID、时间和权限归属，之后按需要建立可重建的检索索引。
+
+### 可复用的开源组件及本项目适配取舍
+
+| 组件 | 主要职责 | 对当前项目的意义 |
+| --- | --- | --- |
+| Vercel Workflow SDK / eve | 持久工作流、事件、等待和继续 | 最贴近现有 Vercel 路线，接入要设计任务边界及运行后端，不能只替换一个日志函数 |
+| LangGraph | 显式状态图、检查点、人工中断与恢复 | 控制复杂流程较清楚，但采用其编排通常需要调整现有循环 |
+| Temporal | 持久工作流、重试与长任务 | 可作为更重的任务基础设施，个人第一版维护成本较高 |
+| Langfuse | LLM 调用、工具链路、用量和评测观测 | 可自托管，适合日志浏览和分析；不是恢复引擎或向量库 |
+| LlamaIndex / LlamaIndexTS | 文档接入、索引和检索组件 | 可只接其检索能力作为工具，保留 AI SDK 主循环 |
+| Haystack | Python 检索与生成管线 | 适合复杂 RAG，当前 TypeScript 应用接入会增加 Python 服务与维护 |
+| LanceDB | 可嵌入的检索存储，提供 Node 等接口 | 值得用于本地文档 RAG 试验；仍需分段、嵌入、权限过滤和结果组织 |
+
+项目来源：[Workflow](https://github.com/vercel/workflow)、[eve](https://github.com/vercel/eve)、[LangGraph](https://github.com/langchain-ai/langgraph)、[Temporal TS SDK](https://github.com/temporalio/sdk-typescript)、[Langfuse](https://github.com/langfuse/langfuse)、[LlamaIndexTS](https://github.com/run-llama/LlamaIndexTS)、[Haystack](https://github.com/deepset-ai/haystack)、[LanceDB](https://github.com/lancedb/lancedb)。开源库与各家的托管服务分别核对，未在本项目安装这些组件。
+
+下一次 RAG 实验建议从“找回自己明确记录过的一条旧约定”开始，用关键词检索作为对照，再试向量与混合检索。可参考 [AI SDK 官方 RAG 示例](https://ai-sdk.dev/cookbook/guides/rag-chatbot)，通过检索工具把有来源的片段交给当前 Agent。向量索引可以重建，原始会话和事件日志应独立保存。多用户检索必须先按身份过滤，不能让好友取到个人记录。
