@@ -218,7 +218,7 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
         ) : (
           <div className="message-list">
             {messages.map(message => <ChatMessage key={message.id} message={message} streaming={busy && message.id === messages.at(-1)?.id} />)}
-            {busy && <div className="chat-progress" role="status"><span aria-hidden="true" /><Shimmer>{status === 'submitted' ? '正在请求模型…' : '正在处理…'}</Shimmer></div>}
+            {busy && <div className="chat-progress" role="status"><span aria-hidden="true" /><Shimmer>{status === 'submitted' ? '正在初始化本机工具并连接模型…' : '正在处理…'}</Shimmer></div>}
           </div>
         )}
       </div>

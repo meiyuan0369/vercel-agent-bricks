@@ -18,6 +18,8 @@
 - 2026-11-22：接入 Vercel Labs 的 `bash-tool` 和 `just-bash`，用虚拟文件验证命令管道、读写和工具循环。
 - 2026-11-22：网页 Bash 改为独立 Node worker 执行，连续验证开发模式下统计、写文件、读回和最终回复，修复运行时保护冲突。
 - 2026-11-22：下载 Windows-MCP 0.9.0 源码，以独立 Python 3.14 环境可编辑安装。用官方 @ai-sdk/mcp 接入 21 个真实 Windows 工具，验证网页工具循环和本机 Python 计算。
+- 2026-11-23：网页每条助手回复显示 Windows-MCP 初始化耗时，计量连接开始到工具发现完成，供后续连接复用实验对照。
+- 2026-11-23：网页在同一后端进程内复用 Windows-MCP 连接与工具列表，显示初始化/复用计时，验证并发初始化去重、热重载和失效后重连。
 
 # 项目结构
 
@@ -31,7 +33,9 @@
 
 Windows-MCP 源码位于同级 `D:\document\job\Windows-MCP`，版本 0.9.0、提交 `a6ae7e1`，用仓库的 `uv.lock` 安装依赖。`.venv` 使用单独的 Python 3.14.10，源码为可编辑安装。管理工具和独立 Python 位于 `D:\document\job\.tools`。修改 Python 源码后重启对应 Agent 入口即可载入改动，新增依赖时需要重新同步环境。
 
-网页、CLI 和个人微信自动通过标准输入输出启动 Windows-MCP，工具以 `windows_` 前缀注册，例如 `windows_Process`、`windows_PowerShell`、`windows_Snapshot`。好友入口只注册原来的公共工具。网页每条请求连接并在流结束或取消时关闭；CLI 和个人微信在进程内复用。连接时关闭上游匿名遥测，工具实现在官方源码中，应用只做协议连接、命名和生命周期管理。
+网页、CLI 和个人微信自动通过标准输入输出启动 Windows-MCP，工具以 `windows_` 前缀注册，例如 `windows_Process`、`windows_PowerShell`、`windows_Snapshot`。好友入口只注册原来的公共工具。网页、CLI 和个人微信分别在各自后端进程内复用连接。网页请求结束或取消后保留 MCP 服务，其虚拟 Bash worker 仍按请求关闭。连接时关闭上游匿名遥测，工具实现在官方源码中，应用只做协议连接、命名和生命周期管理。
+
+网页第一次请求创建 MCP 连接并发现工具，后续请求复用连接和工具列表。并发首次请求共用同一个初始化 Promise。连接状态通过 transport 的关闭事件更新，失效后下一次请求重新连接，初始化失败也可在后续请求重试。连接缓存放在进程的 globalThis 上以支持 Next.js 开发热更新，退出后端时关闭连接。界面中“初始化”计量完整连接过程，“复用连接”计量取得缓存连接或等待已有初始化的时间。旧消息保留原计时，重启后端后的首次请求重新初始化。
 
 接入 Vercel 组件时保留官方源码和能力。发现兼容问题或功能短板后，先确认需要修改的范围。项目自己的接线和适配置于独立文件。
 
@@ -71,6 +75,7 @@ vercel-ai-sdk-cli/
 │   │   ├── model-transport.ts        [AI 编写] 为模型请求提供直连或指定代理的网络连接
 │   │   ├── read-text-file.ts         [AI 编写] 注册受项目路径和文件大小限制的文本读取工具
 │   │   ├── windows-mcp.ts            [AI 编写] 通过官方 MCP 客户端加载同级源码服务的工具，统一加 windows_ 前缀
+│   │   ├── windows-mcp-service.ts    [AI 编写] 网页进程级连接缓存、并发初始化去重及失效后的重新连接
 │   │   └── web-search.ts             [AI 编写] 用官方 Tavily Search API 搜索公开网页，返回标题、链接和片段
 │   ├── cli/
 │   │   └── chat.ts                   [AI 编写] npm run chat 入口，支持终端对话、模型切换、推理强度和流式输出

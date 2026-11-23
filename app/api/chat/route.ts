@@ -1,7 +1,7 @@
 import { APICallError, createAgentUIStreamResponse, RetryError } from 'ai';
 import { createWorkerBashWorkspace } from '../../../src/agent/bash-worker-workspace.ts';
 import { createLocalAgent } from '../../../src/agent/local-agent.ts';
-import { connectWindowsMCP } from '../../../src/agent/windows-mcp.ts';
+import { getWindowsMCPService } from '../../../src/agent/windows-mcp-service.ts';
 import { supportedEfforts, type ModelConnection } from '../../../src/agent/model-routing.ts';
 import type { ChatMessageMetadata } from '../../chat-message.tsx';
 import { connectChatModel } from '../../chat-models.ts';
@@ -56,22 +56,23 @@ export async function POST(request: Request) {
   const startedAt = performance.now();
 
   let workspace: Awaited<ReturnType<typeof createWorkerBashWorkspace>> | undefined;
-  let windows: Awaited<ReturnType<typeof connectWindowsMCP>> | undefined;
   const dispose = async () => {
     workspace?.dispose();
-    await windows?.close();
   };
   try {
     workspace = await createWorkerBashWorkspace(request.signal);
-    windows = await connectWindowsMCP(request.signal);
+    const mcpStartedAt = performance.now();
+    const windows = await getWindowsMCPService();
+    request.signal.throwIfAborted();
+    const mcpInitMs = performance.now() - mcpStartedAt;
     const response = await createAgentUIStreamResponse({
       agent: createLocalAgent(connection, process.cwd(), effort, reasoningSummary, workspace.tools, windows.tools),
       uiMessages: body.messages,
       abortSignal: request.signal,
       sendReasoning: true,
       messageMetadata: ({ part }): ChatMessageMetadata | undefined => {
-        if (part.type === 'start') return { reasoningSource };
-        if (part.type === 'finish') return { elapsedMs: performance.now() - startedAt };
+        if (part.type === 'start') return { reasoningSource, mcpInitMs, mcpReused: windows.reused };
+        if (part.type === 'finish') return { elapsedMs: performance.now() - startedAt, mcpInitMs, mcpReused: windows.reused };
       },
       onError: error => describeModelError(error, connection),
     });

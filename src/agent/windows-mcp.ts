@@ -24,8 +24,15 @@ export async function connectWindowsMCP(signal?: AbortSignal) {
     transport,
     initializationOptions: { timeout: 30_000, signal },
   });
+  let connected = true;
+  const onClose = transport.onclose;
+  transport.onclose = () => {
+    connected = false;
+    onClose?.();
+  };
   let closing: Promise<void> | undefined;
   const close = () => {
+    connected = false;
     signal?.removeEventListener('abort', onAbort);
     return closing ??= client.close();
   };
@@ -37,7 +44,7 @@ export async function connectWindowsMCP(signal?: AbortSignal) {
     const tools: ToolSet = Object.fromEntries(
       Object.entries(discovered).map(([name, tool]) => [`windows_${name}`, tool]),
     );
-    return { tools, close };
+    return { tools, close, isConnected: () => connected };
   } catch (error) {
     await close();
     throw error;

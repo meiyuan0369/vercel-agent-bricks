@@ -4,7 +4,12 @@ import { getToolName, isToolUIPart, type UIMessage } from 'ai';
 import { Message, MessageContent, MessageResponse } from '@/components/ai-elements/message';
 import { normalizeMathDelimiters } from '@/lib/normalize-math.ts';
 
-export type ChatMessageMetadata = { reasoningSource?: 'summary' | 'provider'; elapsedMs?: number };
+export type ChatMessageMetadata = {
+  reasoningSource?: 'summary' | 'provider';
+  elapsedMs?: number;
+  mcpInitMs?: number;
+  mcpReused?: boolean;
+};
 export type ChatUIMessage = UIMessage<ChatMessageMetadata>;
 
 const toolLabels: Record<string, string> = { getLocalTime: '读取本机时间', readTextFile: '读取项目文件', webSearch: '搜索网页' };
@@ -44,15 +49,23 @@ export function ChatMessage({ message, streaming }: { message: ChatUIMessage; st
 
   const finalParts = steps.at(-1) ?? [];
   const hasReasoning = message.parts.some(part => part.type === 'reasoning' && part.text.trim());
+  const mcpInitMs = message.metadata?.mcpInitMs;
+  const hasMcpTiming = typeof mcpInitMs === 'number' && Number.isFinite(mcpInitMs) && mcpInitMs >= 0;
   const hasActivity = modelCalls > 0 || hasReasoning || message.parts.some(isToolUIPart);
   const source = message.metadata?.reasoningSource === 'summary' ? '模型推理摘要' : '供应商返回的推理文本';
   const elapsedMs = message.metadata?.elapsedMs;
-  if (!hasActivity && !finalParts.some(part => part.type === 'text')) return null;
+  if (!hasMcpTiming && !hasActivity && !finalParts.some(part => part.type === 'text')) return null;
 
   return (
     <Message from="assistant" className="chat-message">
       <span className="message-label">助手</span>
       <MessageContent className="chat-message-content">
+        {hasMcpTiming && <p
+          className="activity-label"
+          title={message.metadata?.mcpReused
+            ? '复用当前后端进程中的连接。若另一条请求正在初始化，这里也包含等待时间。'
+            : '包含启动 Python 服务、协议协商和发现工具。模型推理及工具执行另行耗时。'}
+        >Windows-MCP {message.metadata?.mcpReused ? '复用连接' : '初始化'} · {(mcpInitMs / 1_000).toFixed(2)} 秒</p>}
         {hasActivity && (
           <details className="agent-activity">
             <summary>
