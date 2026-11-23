@@ -10,10 +10,14 @@ let requests = 0;
 const mock = createServer(async (req, res) => {
   let text = ''; for await (const chunk of req) text += chunk;
   const body = JSON.parse(text); requests++;
+  const loop = body.messages.some(message => message.role === 'user' && JSON.stringify(message.content).includes('guard-loop'));
   const hasResult = body.messages.some(message => message.role === 'tool');
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const chunk = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
-  if (!hasResult) {
+  if (loop) {
+    chunk({ role: 'assistant', tool_calls: [{ index: 0, id: `fail-${requests}`, type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command: 'false' }) } }] });
+    chunk({}, 'tool_calls');
+  } else if (!hasResult) {
     chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'time-1', type: 'function', function: { name: 'getLocalTime', arguments: '{}' } }] });
     chunk({}, 'tool_calls');
   } else { chunk({ role: 'assistant', content: '本地持久化自检完成。' }); chunk({}, 'stop'); }
@@ -49,8 +53,16 @@ try {
   const events = (await readFile(join(fixture, 'data/runs', files[0]), 'utf8')).trim().split('\n').map(JSON.parse);
   for (const type of ['run-start', 'tool-start', 'tool-end', 'step-end', 'run-end']) assert.ok(events.some(e => e.event === type), type);
   assert.equal(requests, 2);
+  const loopResponse = await fetch(`${origin}/api/chat`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'guard-smoke', model: session.model,
+    messages: [{ id: 'loop-u1', role: 'user', parts: [{ type: 'text', text: 'guard-loop' }] }] }) });
+  const loopStream = await loopResponse.text();
+  assert.equal(loopResponse.status, 200, loopStream);
+  assert.ok(loopStream.includes('repeated-failure'), loopStream);
+  assert.equal(requests, 5);
+  const loopSaved = await fetch(`${origin}/api/history`, { headers: { Origin: origin } }).then(r => r.json());
+  assert.ok(loopSaved.sessions.find(s => s.id === 'guard-smoke').messages.some(m => m.metadata?.control?.reason === 'repeated-failure'));
   await writeFile(join(project, 'data', 'persistence-smoke-result.json'), JSON.stringify({ passed: true, model: 'local mock', modelCalls: requests, realTool: 'getLocalTime', events: events.map(e => e.event) }, null, 2));
-  console.log('PASS: real Next route + local mock model + real getLocalTime + disk history/events + origin rejection');
+  console.log('PASS: real Next route + local mock model + real time/Bash tools + disk history/events + origin rejection + guard pause metadata');
 } finally {
   if (backend.pid && backend.exitCode === null) { try { execFileSync('taskkill.exe', ['/PID', String(backend.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {} }
   mock.closeAllConnections(); await new Promise(resolve => mock.close(resolve));

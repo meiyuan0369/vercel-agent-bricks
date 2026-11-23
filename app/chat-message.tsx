@@ -3,12 +3,14 @@
 import { getToolName, isToolUIPart, type UIMessage } from 'ai';
 import { Message, MessageContent, MessageResponse } from '@/components/ai-elements/message';
 import { normalizeMathDelimiters } from '@/lib/normalize-math.ts';
+import type { GuardSummary } from '../src/agent/run-guard.ts';
 
 export type ChatMessageMetadata = {
   reasoningSource?: 'summary' | 'provider';
   elapsedMs?: number;
   mcpInitMs?: number;
   mcpReused?: boolean;
+  control?: GuardSummary;
 };
 export type ChatUIMessage = UIMessage<ChatMessageMetadata>;
 
@@ -95,7 +97,7 @@ export function ChatMessage({ message, streaming }: { message: ChatUIMessage; st
                     const failed = part.state === 'output-error' || part.state === 'output-denied';
                     return <div className="tool-progress" key={part.toolCallId}>
                       <span aria-hidden="true">{failed ? '!' : complete ? '✓' : '↻'}</span>
-                      {toolLabels[name] ?? name} · {failed ? '未完成' : complete ? '已完成' : streaming ? '等待结果' : '没有收到结果'}
+                      {toolLabels[name] ?? name} · {failed ? '调用失败' : complete ? '已返回' : streaming ? '等待结果' : '没有收到结果'}
                     </div>;
                   })}
                 </li>
@@ -104,6 +106,9 @@ export function ChatMessage({ message, streaming }: { message: ChatUIMessage; st
             {!hasReasoning && !streaming && <p className="activity-label activity-note">本轮没有可显示的推理文本。</p>}
           </details>
         )}
+        {message.metadata?.control?.message && <p className="chat-notice" role="status">
+          {message.metadata.control.status === 'warning' ? '运行提醒：' : '本轮已停止：'}{message.metadata.control.message}
+        </p>}
         {finalParts.map((part, index) => part.type === 'text' && (
           <MessageResponse key={index} isAnimating={streaming}>{normalizeMathDelimiters(part.text)}</MessageResponse>
         ))}

@@ -24,14 +24,21 @@ try {
   const personalProject = profile.alias ? undefined : projectDirectory;
   const bashWorkspace = personalProject ? await createBashWorkspace() : undefined;
   windows = personalProject ? await connectWindowsMCP() : undefined;
-  const agent = createLocalAgent(connection, personalProject, undefined, undefined, bashWorkspace, windows?.tools);
   const bot = createWeixinChannel(credentials, async text => {
+    let stopMessage = '';
+    const agent = createLocalAgent(connection, personalProject, undefined, undefined, bashWorkspace, windows?.tools, async (event, details) => {
+      if (event === 'guard-update') {
+        const control = details.control as { status: string; message: string };
+        if (control.status === 'paused' || control.status === 'cancelled') stopMessage = control.message;
+      }
+    }, windows?.onTakeover);
     const userMessage: ModelMessage = { role: 'user', content: text };
     const result = await agent.generate({
       messages: [...history, userMessage],
       abortSignal: AbortSignal.timeout(55_000),
-    });
-    const reply = result.text.trim() || '模型本轮没有返回文字。';
+    }).catch(error => { if (stopMessage) return undefined; throw error; });
+    if (!result) return stopMessage;
+    const reply = [result.text.trim(), stopMessage ? `（运行已暂停：${stopMessage}）` : ''].filter(Boolean).join('\n\n') || '模型本轮没有返回文字。';
     history.push(userMessage, ...result.response.messages);
     turns.push({ user: text, assistant: reply });
     try {

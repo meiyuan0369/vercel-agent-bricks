@@ -8,10 +8,12 @@ import { connectChatModel } from '../../chat-models.ts';
 import { randomUUID } from 'node:crypto';
 import { appendRunEvent, saveSessionMessages } from '../../../src/storage/chat-store.ts';
 import type { ChatUIMessage } from '../../chat-message.tsx';
+import { GuardStoppedError, type GuardSummary } from '../../../src/agent/run-guard.ts';
 
 export const runtime = 'nodejs';
 
 function describeModelError(error: unknown, connection: ModelConnection): string {
+  if (error instanceof GuardStoppedError) return error.message;
   const cause = RetryError.isInstance(error) ? error.lastError : error;
   if (APICallError.isInstance(cause)) {
     const status = cause.statusCode;
@@ -61,6 +63,7 @@ export async function POST(request: Request) {
   const sessionId = 'id' in body && typeof body.id === 'string' && /^[\w-]{1,100}$/.test(body.id) ? body.id : randomUUID();
   const runId = randomUUID();
   let stepNumber = 0;
+  let control: GuardSummary | undefined;
 
   let workspace: Awaited<ReturnType<typeof createWorkerBashWorkspace>> | undefined;
   const dispose = async () => {
@@ -76,7 +79,10 @@ export async function POST(request: Request) {
     const mcpInitMs = performance.now() - mcpStartedAt;
     const response = await createAgentUIStreamResponse({
       agent: createLocalAgent(connection, process.cwd(), effort, reasoningSummary, workspace.tools, windows.tools,
-        (event, details) => appendRunEvent(runId, { event, ...details })),
+        async (event, details) => {
+          if (event === 'guard-update') control = details.control as GuardSummary;
+          await appendRunEvent(runId, { event, ...details });
+        }, windows.onTakeover),
       uiMessages: body.messages,
       abortSignal: request.signal,
       sendReasoning: true,
@@ -92,11 +98,12 @@ export async function POST(request: Request) {
       },
       onEnd: async ({ messages, isAborted, isCancelled, finishReason, outcome }) => {
         await saveSessionMessages(sessionId, requestedModel, messages as ChatUIMessage[]);
-        await appendRunEvent(runId, { event: 'run-end', isAborted, isCancelled, finishReason, outcome, elapsedMs: performance.now() - startedAt });
+        await appendRunEvent(runId, { event: 'run-end', isAborted, isCancelled, finishReason, outcome, control, elapsedMs: performance.now() - startedAt });
       },
       messageMetadata: ({ part }): ChatMessageMetadata | undefined => {
         if (part.type === 'start') return { reasoningSource, mcpInitMs, mcpReused: windows.reused };
-        if (part.type === 'finish') return { elapsedMs: performance.now() - startedAt, mcpInitMs, mcpReused: windows.reused };
+        if (part.type === 'finish' || part.type === 'abort') return { elapsedMs: performance.now() - startedAt, mcpInitMs, mcpReused: windows.reused, control };
+        if (control) return { control };
       },
       onError: error => {
         void appendRunEvent(runId, { event: 'stream-error', message: describeModelError(error, connection) }).catch(() => {});

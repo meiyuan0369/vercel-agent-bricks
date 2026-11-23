@@ -27,8 +27,15 @@ function applyProxy(value: string | undefined) {
     : undefined;
 }
 
+let runStopMessage = '';
 function createAgent(connection: ModelConnection, bashWorkspace: BashWorkspace, effort?: ReasoningEffort) {
-  return createLocalAgent(connection, projectDirectory, effort, undefined, bashWorkspace, windows?.tools);
+  return createLocalAgent(connection, projectDirectory, effort, undefined, bashWorkspace, windows?.tools, async (event, details) => {
+    if (event === 'guard-update') {
+      const control = details.control as { status: string; message: string };
+      if (control.status === 'paused' || control.status === 'cancelled') runStopMessage = control.message;
+      if (control.message) console.log(`\n[运行监测] ${control.message}`);
+    }
+  }, windows?.onTakeover);
 }
 
 let connection: ModelConnection;
@@ -102,6 +109,7 @@ try {
         console.log(`当前推理强度是 ${effort ?? 'default'}。可选 ${['default', ...allowed].join('、')}。`);
       }
     } else if (prompt) {
+      runStopMessage = '';
       const userMessage: ModelMessage = { role: 'user', content: prompt };
       let hasText = false;
       let writingText = false;
@@ -135,11 +143,13 @@ try {
         history.push(userMessage, ...responseMessages);
         lastResponseModelId = response.modelId;
         if (writingText) console.log();
-        if (!hasText) console.log('助手> 模型本轮没有返回文字。');
+        if (!hasText) console.log(runStopMessage ? `助手> 本轮已停止：${runStopMessage}` : '助手> 模型本轮没有返回文字。');
       } catch (error) {
         if (writingText) console.log();
         const lastError = RetryError.isInstance(error) ? error.lastError : error;
-        if (APICallError.isInstance(lastError) && lastError.statusCode === undefined) {
+        if (runStopMessage) {
+          console.error(`本轮已停止：${runStopMessage}`);
+        } else if (APICallError.isInstance(lastError) && lastError.statusCode === undefined) {
           console.error('连接模型 API 失败，未收到 HTTP 响应。请检查 API 地址和网络代理。');
         } else {
           const status = APICallError.isInstance(lastError) ? lastError.statusCode : undefined;

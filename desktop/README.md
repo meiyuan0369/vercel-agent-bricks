@@ -32,3 +32,13 @@
 `node --test tests/storage.test.mjs` 验证写入、元数据合并、损坏保护和图片剔除。`node tests/chat-persistence-smoke.mjs` 使用本机模拟模型和真实时间工具验证聊天路由、逐步落盘及来源校验，不消耗模型额度。后者会启动真实 Windows-MCP 以发现工具，不执行鼠标键盘操作。
 
 `$env:DESKTOP_SMOKE='1'; npm run desktop` 运行桌面自检后自动退出，随后用 `Remove-Item Env:DESKTOP_SMOKE` 恢复正常使用。
+
+## 运行监测
+
+共享 Agent 已加入每轮独立的重复/交替检测和桌面文字观测停滞计数。网页/桌面显示明确提醒和停止原因，CLI 与微信也会报告暂停。默认同参失败三次、相同调用与结果五次、无新桌面/页面文字观测十四次时暂停；软提醒先于暂停。单工具默认等待 60 秒，整轮 30 分钟，既有 40 步上限保留。微信还受原来的 55 秒入口时限约束。
+
+阈值与实现说明见学习日志第 22 节，配置变量为 AGENT_REPEAT_WARN、AGENT_REPEAT_STOP、AGENT_FAILURE_STOP、AGENT_CYCLE_REPEATS、AGENT_STALE_WARN、AGENT_STALE_STOP、AGENT_TOOL_TIMEOUT_MS、AGENT_RUN_TIMEOUT_MS。修改 .env 后重启对应入口。
+
+监测器没有额外调用模型，短提醒通过下一次现有模型请求传递。停止不等于撤销，超时或取消后原生程序是否实际停止仍需核实。新文字观测也不代表目标成功；子任务验收与 Workflow 尚未接入。
+
+`node --test tests/run-guard.test.mjs` 运行监测规则及真实 SDK 配合本机模拟模型的测试。桌面生产构建更新后，退出并重新打开现有 exe 即可加载，不必再次打包未变更的 Electron 壳。
