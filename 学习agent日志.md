@@ -26,6 +26,8 @@
 
 # 项目结构
 
+2026-11-25 更新：取消网页/桌面输入区的检索模式选择，每轮统一启用 RAG，旧客户端传入的模式字段不再改变此行为。执行过程继续展示召回片段、余弦距离、来源及耗时。已接入本机中文模型与 vec0，具体范围和限制见第 25 节；此前“尚未接入 RAG”的记录属于上一个阶段。
+
 日常使用 `npm run ui`，由一个 Next.js 进程在 `127.0.0.1:3000` 提供网页和同源 `/api/chat`。Agent 在处理请求时由后端创建，网页和 Agent 之间无需再启动单独的服务。`npm run chat` 保留为独立的终端入口，可用来学习 `agent.stream()`、验证模型连接和排查工具问题。
 
 桌面入口可双击 `dist-desktop/release/win-unpacked/LocalAgent.exe`，也可 `npm run desktop`。它自动启动独立的本机后台，使用随机端口和 `.next-desktop` 构建目录，保留原网页开发服务。关闭窗口隐藏到托盘，显式退出才停止其后台。配置继续读取项目 `.env`。第一版依赖本机项目、Node 和 Windows-MCP，不是可随意复制到其他电脑的独立软件。使用说明见 `desktop/README.md`。
@@ -104,6 +106,9 @@ vercel-ai-sdk-cli/
 │   │   ├── schema.ts                 [AI 编写] 会话、消息、运行、调用、事件、附件及关联表和索引
 │   │   ├── attachments.ts            [AI 编写] 二进制归档、SHA-256 去重与校验、模型请求前还原附件和已知密钥字段遮盖
 │   │   ├── record-ui-stream.ts       [AI 编写] 结构化流事件落盘与约 500 毫秒一次的消息快照
+│   │   ├── embedding-worker.mjs      [AI 编写] 独立 Worker 加载官方 Transformers.js 与 BAAI 中文模型，在本机 CPU 生成向量
+│   │   ├── embedding.ts              [AI 编写] 复用 Embedding Worker、关联并发请求并标识固定模型版本
+│   │   ├── memory-index.ts           [AI 编写] 消息/工具文本分段、增量向量化、vec0 查询、来源元数据和跨进程索引互斥
 │   │   ├── export-response.ts        [AI 编写] 一致性快照转为可下载 JSONL 响应
 │   │   └── local-request.ts          [AI 编写] 限定历史、导出和附件 API 的本机同源请求
 │   └── weixin/
@@ -124,6 +129,7 @@ vercel-ai-sdk-cli/
 │   └── README.md                     [项目文档] 启动、更新、数据和第一版边界
 ├── tests/
 │   ├── storage.test.mjs              [AI 编写] SQLite 迁移、事务、跨进程写入、附件还原、完整导出和损坏保护
+│   ├── memory.test.mjs               [AI 编写] 真实中文模型与隔离 vec0 的排序、工具失败、网页排除及更新测试
 │   ├── run-guard.test.mjs             [AI 编写] 防循环、取消、接管、批次拦截和原生 SDK 集成测试
 │   ├── chat-persistence-smoke.mjs     [AI 编写] 模拟模型加真实工具验证路由、共享数据库、附件、导出及暂停原因
 │   └── desktop-storage-smoke.cjs      [AI 编写] 两个真实 Electron 浏览器上下文验证跨端消息同步、顺序和图片恢复
@@ -132,6 +138,7 @@ vercel-ai-sdk-cli/
 │   ├── rollouts.sqlite-wal           [SQLite 运行时生成] 尚未合并回主文件的事务数据，运行中不可单独删除
 │   ├── rollouts.sqlite-shm           [SQLite 运行时生成] 多连接协调使用的共享索引文件
 │   ├── attachments/                  [应用生成] 按哈希分目录的截图、上传附件原文件，不进浏览器 localStorage
+│   ├── models/                       [下载缓存] BAAI 模型的 ONNX 权重、分词器与配置；固定版本，不进 Git
 │   ├── backups/
 │   │   └── legacy/                   [迁移生成] 迁移前的 JSON/JSONL 原件副本，文件名含内容哈希
 │   ├── chats.json                    [旧版遗留] 已迁移，保留原件，不再作为新版读写来源
@@ -1210,3 +1217,83 @@ SQLite 是权威来源，JSONL 是按需导出的视图，不再同时维护一�
 备份时先退出桌面后台并停止网页服务，再复制整个 `data`，包含数据库和附件。运行中的 `rollouts.sqlite-wal` 可能含有尚未合并的数据，不能只复制主文件或手动删除 WAL。需要在线备份时应使用 SQLite 的备份接口，不能把普通文件复制当成一致性备份。
 
 验证覆盖：5 项存储测试和原有 14 项监测测试全部通过；真实 Next 路由使用本机模拟模型调用真实时间工具与虚拟 Bash，验证附件上传/还原、完整导出、缓存版本、过时请求拒绝和暂停原因。生产模式及日常 `npm run ui` 的开发模式均通过。额外用两个不同端口的真实 Electron 页面验证自动同步、两轮原文与顺序、图片恢复和 localStorage 不再写入。测试数据在隔离目录，不消耗远程模型额度，不执行鼠标键盘操作。
+
+## 25. 本机中文 Embedding、vec0 与最小 RAG
+
+2026-11-24：接入 `@huggingface/transformers` 4.3.2 与 BAAI（北京智源人工智能研究院）的 `bge-small-zh-v1.5`，使用 Xenova 转换的 ONNX q8 权重。固定仓库提交 `75c43b069aac4d136ba6bc1122f995fedcfd2781`，输出 512 维、CLS pooling、归一化向量，查询加模型推荐的中文检索前缀。单份权重 24,010,842 字节，缓存位于 data/models；CPU 推理在独立 Node Worker 内执行，不依赖 Python、云端 Embedding API 或 Vercel Gateway。本次作为轻量基线，不宣称是最新或最强模型。
+
+来源：[原始模型](https://huggingface.co/BAAI/bge-small-zh-v1.5)、[ONNX 转换](https://huggingface.co/Xenova/bge-small-zh-v1.5)。模型配置、分词器和量化方式也是版本的一部分；换模型或向量配置需重建匹配索引，不能仅看维度相同就混用。
+
+### 索引与原始记录各自负责什么
+
+SQLite 不会自动对所有字段做 Embedding，vec0 只负责保存和查询向量，应用负责选择内容并调用模型。新增 memory_chunks 保存片段、内容哈希、模型版本、角色/工具类型、会话和来源 ID；memory_vec0 使用 512 维 cosine 向量；memory_index_lock 用于跨后台索引互斥，进程退出后可以回收遗留锁。
+
+消息只取 text 正文，保留 user/assistant 角色，不把助手说法标成用户偏好。工具从 tool_calls 取名称、调用状态、结果分类、耗时、输入和返回文字，包含失败回执，但不等于已经验收任务成功。跳过正在运行会话，避免索引尚未完成的答案，后续检索时补建。
+
+排除截图 Base64、附件二进制、重复 ui-chunk、推理片段、已知结构化密钥字段。Tavily webSearch 的工具结果不入向量索引；有来源运行标识且使用过 webSearch 的助手回复也跳过，避免网页资料被当作个人长期知识。无法识别出处的旧版纯文字仍可能含网页转述，这是旧记录来源不完整的限制。
+
+按 300 个 Unicode 字符分段，步长 250，重叠 50。原文不截断，切成多段；后续应对比按话题/问答分段的效果。文字内容和模型版本未变则复用向量；变化后更新；已移除来源的索引可清理。索引是可重建派生数据，原始消息、事件和截图保留在原存储层。
+
+### 最初的三种可比较模式（2026-11-25 已统一 RAG）
+
+- 检索关闭：普通聊天，不查询记忆。
+- 纯检索实验：默认模式。仍正常请求聊天模型，但检索结果只显示在执行过程，不额外注入模型指令，适合查看召回质量。
+- 最小 RAG：展示同样的候选，将余弦距离不超过 0.45 的片段加入本轮模型指令，要求标注记忆编号、区分用户说法和助手旧回答、不把历史当作当前 Windows 状态。
+
+前五条候选会展示片段、余弦距离、来源会话/消息或运行 ID、时间，并提供来源会话或运行 JSONL。RAG 标注哪些候选真正注入。距离越小表示向量越近，不等于可信度；0.45 是可验证的初始实验阈值，不是通用标准。无合格证据时要求说明未找到，不杜撰。当前尚未实现更正链、自动失效策略、重排序或混合检索。
+
+2026-11-25：按日常使用需求移除选择框和前端模式参数，后端统一启用 RAG。旧实验消息保留原有记录标识，新消息显示“历史检索结果”。检索失败时明确提示本轮未注入历史，相关性阈值与来源展示保留。
+
+检索报告保存到新回复 metadata 和 memory-retrieval 运行事件，刷新后仍可看。索引按需增量更新，初次建库或冷启动较慢；同一时间只允许一个后台更新索引，其他请求明确显示稍后重试，不冒充 RAG 已成功。后端取消会在分段之间检查；已开始的一次 CPU 推理并不能保证立即抢占停止。
+
+Embedding 在本机执行，但选择最小 RAG 后，命中的文字会随聊天请求交给当前远程 LLM，因此整个助手并不是完全离线。此次只对网页与桌面接入 RAG，CLI/微信没有自动获得 SQLite 记忆检索。
+
+### 两个实际兼容问题
+
+Node 以 --input-type=module 启动测试时，Worker 会继承参数，加载 .mjs 文件报 ERR_INPUT_TYPE_NOT_ALLOWED。Worker 显式设置 execArgv=[]，不继承这些启动参数。
+
+项目使用 Undici 8，其 Response 与 Node 原生 Response 不是同一个构造器。Transformers.js 的缓存逻辑通过 instanceof Response 判断是否可缓存，直接使用项目 fetch 时导致模型文件未正确缓存并报 Unable to get model file path or buffer。自定义 env.fetch 保留代理传输，再转换为原生 Response；未修改官方库源码。
+
+vec0 对 rowid 参数要求 SQLite INTEGER，而 better-sqlite3 的普通 JS Number 参数可按浮点绑定，导致 Only integers are allows for primary key values。对 vec0 的行 ID 使用 BigInt 绑定，普通元数据仍可使用 number。这是类型绑定问题，不是向量维度问题。
+
+### Tavily 完整正文
+
+旧代码没有指定 include_raw_content，默认只返回相关片段；这不是 Tavily 无法返回正文。现在 Search 使用 include_raw_content='markdown'，保留 basic、max_results=5，关闭 auto_parameters，未另外调用 Extract。按公开定价 Basic Search 为每请求 1 credit，未列出正文开关的单独费用；完整正文可能明显增加后续聊天模型输入 token，二者是不同费用。
+
+返回 rawContent、fullTextAvailable、fetchedAt；无法提取的正文为 null，不能把片段冒充全文。这里的正文是 Tavily 抓取并清洗后的内容，不保证包括登录后内容或所有动态加载区域。一次实测五条均有正文，长度从 707 到 96,971 字符。未自动截断正文，也没有将网页内容加入向量索引。共享搜索工具变化同样作用于 CLI 与微信。
+
+来源：[Search 参数](https://docs.tavily.com/documentation/api-reference/endpoint/search)、[计费说明](https://docs.tavily.com/documentation/api-credits)。
+
+### 后续混合检索方案，尚未实现
+
+两条检索并行取候选：向量路找语义相近片段；关键词路用 FTS5/BM25、中文分词与原始技术标识查找准确出现的词。中文分词与原始字段分开保存，不能分词后丢失 UND_ERR_CONNECT_TIMEOUT、Windows-MCP、npm run weixin 或版本号。
+
+对错误码、路径、软件名，先识别完整标识，保留原样精确匹配；为自然语言另建中文词项。两路用相同的来源与范围过滤。合并时按片段 ID 去重，优先尝试 RRF：每条结果按各路排名贡献 1/(60+排名)，相加得到融合分数。它避免直接把 BM25 分数和余弦距离相加；60 也需实验，不能当作最优值。重复/相邻片段合并后，再选少量原文供模型使用。
+
+例如“微信 errcode=-14 怎么恢复”：语义路可能找到各种登录超时，关键词路命中确切错误码；两路都支持的微信扫码记录更可能排前。软件别名 Edge/微软浏览器应使用明确维护的别名映射，并保留原始名称；版本差异和用户后续更正仍需额外来源/时间策略，混合排名不能自动解决。
+
+先用有来源 ID 的问题集比较纯向量、纯关键词、混合三组：前五条证据命中率、无答案问题误召回率、中文同义问题/错误码问题分别的效果、耗时和注入 token。只有这些证据证明收益后，再增加 reranker 或改用 ANN。
+
+### 2026-11-24 桌面 network error：上游错误与消息存储错误叠加
+
+现象：桌面能打开，Windows-MCP 初始化完成，聊天只显示 network error。data/desktop.log 实际记录 failed to pipe response，内层原因是模型接口 HTTP 404；SQLite 的 stream-error 也有同样记录。因此不能凭英文提示就判断代理未连接，更不是 npm run desktop 没启动。
+
+本机第二层 bug 在 record-ui-stream.ts：保存快照的分支使用 readUIMessageStream({terminateOnError:true})，把 SDK 按协议返回的 error 消息当成 Promise 失败。HTTP 流结束时等待这个 Promise 又抛异常，Next.js 输出管道被中断，浏览器收到的是笼统的 network error，而不是已经生成的 HTTP 404 提示。
+
+改为允许 SDK error 消息正常经过快照读取器，继续把错误片段传给前端。实际数据库写入或底层流故障仍会抛错，不会假装保存成功。模型错误提示包含请求模型；运行日志额外记录 HTTP 状态和可识别的供应商错误码，不保存密钥或完整请求体。
+
+排查时当前模型在 /models 中存在，最小 Responses 请求和 SDK 流式/带基本工具与推理摘要的请求均成功。此前 404 的具体服务端原因，旧日志没有保存足够信息，不能断言模型一直不存在，也未盲目修改模型或密钥。
+
+新增真实 Next 路由回归测试：模拟供应商返回 404，客户端应能完整读取 SSE 并收到具体错误，运行标为 failed，不能再有 failed to pipe response。开发模式已通过。
+
+### 2026-11-24 继续排查：代理已配置，但旧 Responses 条目引用失效
+
+HTTPS_PROXY 配置为本机 7890 端口，模型传输层明确使用 ProxyAgent。新请求成功不代表旧会话一定能继续，因为请求还包含历史元数据。
+
+只读检查发现失败会话的助手回复携带 OpenAI reasoning itemId。SDK 默认 store=true，会将这些旧条目转换成 item_reference，要求服务端按 ID 找回内容。使用完全合成的不存在 rs_ 测试 ID，服务返回 HTTP 404，错误原文为 Item with id ... not found。这个 404 与模型不存在、代理未开启不是同一个原因。
+
+原失败历史的再次外传诊断被自动审批拒绝，后续没有绕过，而是使用合成 ID、合成两轮对话与本地请求体检查验证。结合新会话成功、旧会话失败及 SDK 转换逻辑，已定位并消除依赖服务端历史 ID 的缺陷。
+
+本项目以 SQLite 管理上下文，因此对直连 OpenAI 的共享 Agent 设置官方 providerOptions.openai.store=false。SDK 改为携带内联上下文，并请求可继续使用的加密推理内容，不再依赖旧 item_reference；本地保存的消息与推理摘要不删除。代码修改在应用配置中，未改官方 SDK 源码。
+
+新增 responses-history.test.mjs：使用模拟 OpenAI 服务验证请求明确 store=false、没有 item_reference、保留内联加密推理和已有助手文字。这个问题说明：HTTP 404 只能证明请求链路得到了 404 响应，还要区分缺的是模型、接口，还是某个历史对象。仅检测新请求能回答 OK 不足以覆盖多轮会话。

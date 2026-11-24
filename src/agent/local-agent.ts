@@ -29,6 +29,7 @@ export function createLocalAgent(
   windowsTools?: ToolSet,
   recordToolEvent?: (kind: string, details: Record<string, unknown>) => Promise<void>,
   onTakeover?: (listener: () => void) => () => void,
+  memoryContext?: string,
 ) {
   const publicTools = { getLocalTime, webSearch: webSearchTool };
   const fileInstructions = projectDirectory
@@ -42,6 +43,7 @@ export function createLocalAgent(
     `本地 Node.js 进程运行在 ${localPlatform}。用户询问本机系统时，以此为准。模型服务端系统未知。`,
     `客户端请求的模型 ID 是 ${connection.modelId}。用户询问模型时，请区分客户端请求的 ID 和服务端实际使用或报告的模型。`,
     fileInstructions,
+    memoryContext,
     workspaceInstructions,
     projectDirectory && windowsTools
       ? 'windows_ 前缀工具连接真实 Windows 系统。查询进程、窗口和本机状态优先用对应 Windows 工具，运行本机命令用 windows_PowerShell。虚拟 bash 用于临时数据处理。根据工具实际结果报告。修改或删除数据、结束进程及对外发送前核对用户授权。桌面操作完成或等待用户时用 windows_ControlStatus 释放控制。'
@@ -136,8 +138,10 @@ export function createLocalAgent(
           classification: classifyOutcome(failed ? event.toolOutput.error : event.toolOutput.output, failed, event.toolCall.toolName),
         });
       } : undefined,
-      providerOptions: effort || reasoningSummary
-        ? { openai: { reasoningEffort: effort, reasoningSummary } }
+      // SQLite owns conversation history. Replay reasoning inline (encrypted
+      // content when available), rather than referring to server-side item IDs.
+      providerOptions: connection.profile === 'openai' || effort || reasoningSummary
+        ? { openai: { ...(connection.profile === 'openai' ? { store: false } : {}), reasoningEffort: effort, reasoningSummary } }
         : undefined,
       // stopWhen also prevents another model call after the current tool batch.
     });

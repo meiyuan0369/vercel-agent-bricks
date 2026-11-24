@@ -2,6 +2,7 @@ node_modules/
 .env
 .env.*
 .next/
+.next-test/
 .next-desktop/
 .weixin/
 next-env.d.ts

@@ -44,6 +44,16 @@ app.whenReady().then(async () => {
     const state = await window.webContents.executeJavaScript(`({ legacy: localStorage.getItem('windows-assistant.chats.v1'), sqlite: document.querySelector('.sidebar-footer')?.textContent.includes('SQLite'), images: Array.from(document.images).every(image => image.complete && image.naturalWidth > 0) })`);
     if (state.legacy !== null || !state.sqlite || !state.images) throw new Error(`UI persistence check failed: ${JSON.stringify(state)}`);
   }
+  const memoryResult = await first.webContents.executeJavaScript(`(async () => {
+    const h = await fetch('/api/history').then(r=>r.json());const s=h.sessions.find(s=>s.id==='persistence-smoke');
+    const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:'ui-memory',model:s.model,memoryMode:'experiment',messages:[...s.messages,{id:'ui-memory-user',role:'user',parts:[{type:'text',text:'历史时间工具如何调用？'}]}]})});
+    await r.text(); return r.status;
+  })()`);
+  if (memoryResult !== 200) throw new Error('Memory UI request failed');
+  await first.reload();
+  await until(first, `document.body.textContent.includes('历史检索结果') && document.body.textContent.includes('余弦距离')`);
+  if (await first.webContents.executeJavaScript(`!!document.querySelector('select[aria-label="历史检索模式"]')`)) throw new Error('Removed memory selector is still visible');
+  await first.webContents.executeJavaScript(`document.querySelectorAll('.agent-activity').forEach(el=>el.open=true); document.querySelectorAll('.agent-activity .reasoning-part details').forEach(el=>el.open=true)`);
   const image = await first.webContents.capturePage();
   writeFileSync(path.resolve('data/sqlite-ui-smoke.png'), image.toPNG());
   writeFileSync(path.join(profile, 'result.json'), JSON.stringify({ passed: true, windows: windows.length }));

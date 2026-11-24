@@ -15,7 +15,9 @@ export function recordUIStream(source: ReadableStream<UIMessageChunk>, runId: st
   const persisted = (async () => {
     let last: ChatUIMessage | undefined;
     let savedAt = 0;
-    for await (const message of readUIMessageStream<ChatUIMessage>({ stream: snapshots, terminateOnError: true })) {
+    // An SDK `error` chunk is part of the response protocol. Let it reach the
+    // browser normally instead of rejecting persistence and tearing down SSE.
+    for await (const message of readUIMessageStream<ChatUIMessage>({ stream: snapshots, terminateOnError: false })) {
       last = message;
       if (message.id && Date.now() - savedAt >= 500) {
         await saveSessionMessages(sessionId, model, [message]);

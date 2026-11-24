@@ -5,9 +5,11 @@ import { Message, MessageContent, MessageResponse } from '@/components/ai-elemen
 import { normalizeMathDelimiters } from '@/lib/normalize-math.ts';
 import type { GuardSummary } from '../src/agent/run-guard.ts';
 import { attachmentPreviews, readableTrace } from '../lib/attachment-previews.ts';
+import type { RetrievalReport } from '../src/storage/memory-index.ts';
 
 export type ChatMessageMetadata = {
   runId?: string;
+  retrieval?: RetrievalReport;
   reasoningSource?: 'summary' | 'provider';
   elapsedMs?: number;
   mcpInitMs?: number;
@@ -85,6 +87,19 @@ export function ChatMessage({ message, streaming }: { message: ChatUIMessage; st
               {streaming ? ' · 进行中' : typeof elapsedMs === 'number' && ` · 用时 ${elapsedLabel(elapsedMs)}`}
             </summary>
             <ol className="agent-steps">
+              {message.metadata?.retrieval && <li className="reasoning-part">
+                <p>历史检索结果 · {message.metadata.retrieval.error ? '检索失败，本轮未注入历史' : message.metadata.retrieval.mode === 'rag' ? '已供本轮 RAG 使用' : '旧版实验记录，仅展示'}</p>
+                <p className="activity-label">模型：{message.metadata.retrieval.model} · 新建/更新 {message.metadata.retrieval.indexed} 段 · 共 {message.metadata.retrieval.candidates} 段 · {(message.metadata.retrieval.elapsedMs/1000).toFixed(2)} 秒</p>
+                {message.metadata.retrieval.error && <p className="chat-notice">检索未完成：{message.metadata.retrieval.error}</p>}
+                {!message.metadata.retrieval.error && !message.metadata.retrieval.hits.length && <p>未找到历史片段。</p>}
+                {message.metadata.retrieval.hits.map(hit => <details key={hit.id}>
+                  <summary>记忆#{hit.id} · {hit.kind} · 余弦距离 {hit.distance.toFixed(4)}（越小越近，不代表事实可信度）{message.metadata?.retrieval?.mode === 'rag' ? hit.distance <= 0.45 ? ' · 已注入' : ' · 超过阈值，未注入' : ''}</summary>
+                  <p className="user-text">{hit.text}</p>
+                  <p className="activity-label">会话 {hit.sessionId} · 来源 {hit.sourceId} · {hit.updatedAt}</p>
+                  {hit.kind === 'tool' && <a className="export-link" href={`/api/runs/${hit.sourceId}`}>打开来源运行记录 JSONL</a>}
+                  {hit.kind !== 'tool' && <a className="export-link" href={`/api/history/export?sessionId=${hit.sessionId}`}>导出来源会话原文</a>}
+                </details>)}
+              </li>}
               {steps.map((parts, stepIndex) => (
                 <li key={stepIndex}>
                   <p className="activity-label">{modelCalls ? `第 ${stepIndex + 1} 次模型调用` : '本轮活动'}</p>

@@ -8,10 +8,19 @@ await mkdir(join(project, 'data'), { recursive: true });
 const fixture = await mkdtemp(join(project, 'data', 'integration-test-'));
 let requests = 0;
 let receivedImage = false;
+let ragInjected = false, experimentInjected = false;
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQ1sAAAAASUVORK5CYII=';
 const mock = createServer(async (req, res) => {
   let text = ''; for await (const chunk of req) text += chunk;
   const body = JSON.parse(text); requests++;
+  if (JSON.stringify(body.messages.findLast(m => m.role === 'user')?.content).includes('simulate-http-404')) {
+    res.writeHead(404, {'Content-Type':'application/json'});
+    res.end(JSON.stringify({error:{message:'Fixture model unavailable',code:'model_not_found'}})); return;
+  }
+  const memoryInstruction = body.messages.some(m => m.role === 'system' && JSON.stringify(m.content).includes('以下为历史检索资料'));
+  const lastUser = JSON.stringify(body.messages.findLast(m => m.role === 'user')?.content);
+  if (lastUser.includes('search-rag')) ragInjected = memoryInstruction;
+  if (lastUser.includes('search-experiment')) experimentInjected = memoryInstruction;
   if (JSON.stringify(body.messages).includes(png)) receivedImage = true;
   const loop = body.messages.some(message => message.role === 'user' && JSON.stringify(message.content).includes('guard-loop'));
   const sync = body.messages.some(message => message.role === 'user' && JSON.stringify(message.content).includes('sync-next'));
@@ -35,7 +44,7 @@ const mockPort = mock.address().port;
 const backendEnv = { ...process.env, DESKTOP_RUNTIME: '1', AGENT_DATA_DIRECTORY: join(fixture, 'data'), LLM_BASE_URL: `http://127.0.0.1:${mockPort}/v1`, LLM_API_KEY: 'fixture-only', LLM_MODEL: 'fixture', HTTPS_PROXY: '', RELAY_HTTPS_PROXY: '', NEXT_TELEMETRY_DISABLED: '1' };
 const backend = spawn(process.execPath, [join(project, 'node_modules/next/dist/bin/next'), process.env.SMOKE_DEV === '1' ? 'dev' : 'start', project, '--hostname', '127.0.0.1', '--port', '3027'], {
   cwd: project,
-  env: { ...backendEnv, DESKTOP_RUNTIME: process.env.SMOKE_DEV === '1' ? '0' : '1' },
+  env: { ...backendEnv, DESKTOP_RUNTIME: process.env.SMOKE_DEV === '1' ? '0' : '1', NEXT_TEST_DIST: process.env.SMOKE_DEV === '1' ? '1' : '0' },
   stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
 });
 let output = ''; backend.stdout.on('data', data => { output += data; }); backend.stderr.on('data', data => { output += data; });
@@ -119,7 +128,7 @@ try {
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     assert.equal(result?.passed, true, result?.error || 'External UI test did not finish');
-    assert.equal(requests, 6);
+    assert.equal(requests, 7);
     const synced = await fetch(`${origin}/api/history`, { headers: { Origin: origin } }).then(r => r.json());
     const conversation = synced.sessions.find(s => s.id === session.id).messages;
     assert.deepEqual(conversation.map(m => m.role), ['user', 'assistant', 'user', 'assistant']);
@@ -128,7 +137,28 @@ try {
     assert.ok(conversation[3].parts.some(part => part.text?.includes('跨端同步回复')));
     console.log('PASS: two real UI windows at different origins auto-sync SQLite, restore images and do not write localStorage');
   }
-  await writeFile(join(project, 'data', 'persistence-smoke-result.json'), JSON.stringify({ passed: true, model: 'local mock', modelCalls: requests, realTool: 'getLocalTime', events: events.map(e => e.event) }, null, 2));
+  for (const mode of ['experiment','rag']) {
+    const r = await fetch(`${origin}/api/chat`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: `search-${mode}`, model: session.model, memoryMode: mode,
+      messages: [...restored.messages, { id: `search-${mode}-u`, role: 'user', parts: [{type:'text',text:`search-${mode} 现在几点了，历史时间工具如何调用？`}] }] }) });
+    const text = await r.text(); assert.equal(r.status,200,text); assert.ok(text.includes('retrieval'),text); assert.ok(!text.includes('检索未完成'),text);
+  }
+  assert.equal(ragInjected,true); assert.equal(experimentInjected,true); // Legacy experiment mode can no longer disable RAG.
+  const memorySaved = await fetch(`${origin}/api/history`, {headers:{Origin:origin}}).then(r=>r.json());
+  assert.ok(memorySaved.sessions.find(s=>s.id==='search-rag').messages.at(-1).metadata.retrieval.hits.length);
+  for (const mode of ['experiment','rag']) assert.equal(memorySaved.sessions.find(s=>s.id===`search-${mode}`).messages.at(-1).metadata.retrieval.error,undefined);
+  assert.equal(restored.messages.at(-1).metadata.retrieval.mode,'rag'); // Omitted mode defaults to RAG too.
+  const failedResponse = await fetch(`${origin}/api/chat`, {method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({id:'upstream-error-smoke',model:session.model,messages:[{id:'error-u',role:'user',parts:[{type:'text',text:'simulate-http-404'}]}]})});
+  assert.equal(failedResponse.status,200);
+  const failedStream = await failedResponse.text(); // Must finish, not throw a network error.
+  assert.ok(failedStream.includes('HTTP 404'),failedStream);
+  assert.ok(failedStream.includes('"type":"error"'),failedStream);
+  const failedHistory = await fetch(`${origin}/api/history`,{headers:{Origin:origin}}).then(r=>r.json());
+  const failedSession = failedHistory.sessions.find(s=>s.id==='upstream-error-smoke');
+  assert.equal(failedSession.running,false);
+  const failedRun = await fetch(`${origin}/api/runs/${failedSession.lastRunId}`,{headers:{Origin:origin}}).then(r=>r.text());
+  assert.ok(failedRun.includes('"status":"failed"'),failedRun);
+  assert.ok(!output.includes('failed to pipe response'),output);
+  await writeFile(join(project, 'data', 'persistence-smoke-result.json'), JSON.stringify({ passed: true, model: 'local mock', modelCalls: requests, realTool: 'getLocalTime', ragInjected, experimentInjected, events: events.map(e => e.event) }, null, 2));
   console.log('PASS: Next route + mock model + real time/Bash tools + SQLite history/events + attachments/model hydration + JSONL export + ETag + stale request rejection + guard metadata');
 } finally {
   for (const child of backends) if (child.pid && child.exitCode === null) { try { execFileSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {} }

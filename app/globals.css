@@ -83,7 +83,7 @@ button:disabled { cursor: default; }
 .composer textarea { display: block; width: 100%; min-height: 65px; max-height: 180px; resize: vertical; padding: 5px; font-size: 15px; outline: none; }
 .composer textarea::placeholder { color: #6b7d72; }
 .composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-left: 5px; color: #66776c; font-size: 11px; }
-.composer-controls { display: flex; align-items: center; gap: 6px; min-width: 0; margin-left: auto; }
+.composer-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; min-width: 0; margin-left: auto; }
 .composer-controls select { min-width: 0; border: 1px solid #dbe4db; border-radius: 8px; padding: 6px 7px; background: #fff; color: #324f41; font-size: 12px; text-overflow: ellipsis; }
 .composer-controls select:disabled { background: #f2f5f1; color: #617367; }
 .model-select { max-width: min(235px, 46vw); }
