@@ -146,6 +146,10 @@ try {
   const memorySaved = await fetch(`${origin}/api/history`, {headers:{Origin:origin}}).then(r=>r.json());
   assert.ok(memorySaved.sessions.find(s=>s.id==='search-rag').messages.at(-1).metadata.retrieval.hits.length);
   for (const mode of ['experiment','rag']) assert.equal(memorySaved.sessions.find(s=>s.id===`search-${mode}`).messages.at(-1).metadata.retrieval.error,undefined);
+  const hybridReport=memorySaved.sessions.find(s=>s.id==='search-rag').messages.at(-1).metadata.retrieval;
+  assert.equal(hybridReport.method,'vec0 + FTS5/BM25 + RRF(k=60)');
+  assert.ok(hybridReport.keywordCandidates>0);
+  assert.ok(hybridReport.hits.every(hit=>Number.isFinite(hit.fusionScore) && typeof hit.eligible==='boolean'));
   assert.equal(restored.messages.at(-1).metadata.retrieval.mode,'rag'); // Omitted mode defaults to RAG too.
   const failedResponse = await fetch(`${origin}/api/chat`, {method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({id:'upstream-error-smoke',model:session.model,messages:[{id:'error-u',role:'user',parts:[{type:'text',text:'simulate-http-404'}]}]})});
   assert.equal(failedResponse.status,200);

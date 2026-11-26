@@ -52,8 +52,10 @@ app.whenReady().then(async () => {
   if (memoryResult !== 200) throw new Error('Memory UI request failed');
   await first.reload();
   await until(first, `document.body.textContent.includes('历史检索结果') && document.body.textContent.includes('余弦距离')`);
+  await until(first, `document.body.textContent.includes('FTS5/BM25') && document.body.textContent.includes('关键词排名')`);
   if (await first.webContents.executeJavaScript(`!!document.querySelector('select[aria-label="历史检索模式"]')`)) throw new Error('Removed memory selector is still visible');
-  await first.webContents.executeJavaScript(`document.querySelectorAll('.agent-activity').forEach(el=>el.open=true); document.querySelectorAll('.agent-activity .reasoning-part details').forEach(el=>el.open=true)`);
+  await first.webContents.executeJavaScript(`const activities=document.querySelectorAll('.agent-activity'); const activity=activities[activities.length-1];activity.open=true; const hit=activity.querySelector('.reasoning-part details'); if(hit)hit.open=true; activity.scrollIntoView({block:'start'})`);
+  await wait(500);
   const image = await first.webContents.capturePage();
   writeFileSync(path.resolve('data/sqlite-ui-smoke.png'), image.toPNG());
   writeFileSync(path.join(profile, 'result.json'), JSON.stringify({ passed: true, windows: windows.length }));
