@@ -1,5 +1,7 @@
 # 学习 Agent 日志
 
+- 2026-11-26：核对用户实际进行的事实记忆实验：8 个版本、两条连续版本链、14 条事件与回答一致，测试事实未进入个人画像。美化事实记忆弹窗，使用已安装的官方 Radix Dialog，增加分组、版本时间线、空间/状态筛选和搜索；验证桌面/窄屏、键盘交互与只读访问。Workflow 尚未安装。
+
 - 2026-11-26：在 SQLite 和混合检索上增加轻量事实记忆层：当前事实、偏好变化、纠错、撤回、失效、冲突待确认、原文依据和版本追溯。网页/桌面注册 recallFacts、rememberFact，顶部提供只读事实查看面板；未替换官方 SDK/UI 源码，CLI/微信暂未接入。
 
 - 2026-11-19：安装 Vercel AI SDK，用 `ToolLoopAgent` 跑通 CLI 对话和本机时间工具。
@@ -72,7 +74,7 @@ vercel-ai-sdk-cli/
 │   │       └── [id]/
 │   │           └── route.ts          [AI 编写] 按哈希读取、校验并预览/下载附件
 │   ├── chat-message.tsx              [AI 编写] 官方 Message 外接执行详情、工具输入输出、图片预览和运行导出
-│   ├── fact-memory-panel.tsx         [AI 编写] 事实记忆只读面板，展示空间、范围、值、状态、前一版本和来源
+│   ├── fact-memory-panel.tsx         [AI 编写] 用官方 Radix Dialog 装配事实档案弹窗、分组/搜索/筛选和版本时间线，保留来源与事件
 │   ├── chat-models.ts                [AI 编写] 提供网页模型和强度选项，分别配置官方线路和中转站的代理
 │   ├── chat-workspace.tsx            [AI 编写] 官方 useChat、模型切换、SQLite API 同步、上传附件及旧浏览器记录迁移
 │   ├── globals.css                   [AI 编写] 页面样式与 Streamdown 插件的 Tailwind 扫描配置
@@ -141,6 +143,8 @@ vercel-ai-sdk-cli/
 │   ├── storage.test.mjs              [AI 编写] SQLite 迁移、事务、跨进程写入、附件还原、完整导出和损坏保护
 │   ├── memory.test.mjs               [AI 编写] 真实中文模型与隔离 vec0 的排序、工具失败、网页排除及更新测试
 │   ├── fact-memory.test.mjs          [AI 编写] 事实变化/纠错/撤回/失效、范围/空间隔离、并发版本、十次重复与旧回声检索测试
+│   ├── fact-panel-ui.mjs            [AI 编写] 准备隔离事实数据和真实 Next 生产服务，启动隐藏 Electron 验证弹窗
+│   ├── fact-panel-ui.cjs            [AI 编写] 验证分组、版本/状态、搜索/筛选、Esc/焦点及桌面/窄屏截图，不调用模型
 │   ├── run-guard.test.mjs             [AI 编写] 防循环、取消、接管、批次拦截和原生 SDK 集成测试
 │   ├── chat-persistence-smoke.mjs     [AI 编写] 模拟模型加真实工具验证路由、共享数据库、附件、导出及暂停原因
 │   └── desktop-storage-smoke.cjs      [AI 编写] 两个真实 Electron 浏览器上下文验证跨端消息同步、顺序和图片恢复
@@ -1422,3 +1426,15 @@ recorded_at 是记忆写入时间，第一版 valid_from 默认也是本次确�
 本轮最终验证：28 项自动测试通过，开发模式和最终生产构建的真实 Next 路由集成验证通过，网页/CLI 类型检查通过。初始化真实数据库的扩展表前后，116 条原有消息的正文签名一致；没有自动生成任何个人事实。桌面 .next-desktop 生产构建已更新，退出托盘旧进程后重新启动即可载入。
 
 第一版 correct 针对同一属性/范围当前有效的说法，不会自动追溯修改整条链上的所有早期版本。用户若说“我过去所有说法都错了”，需要进一步明确范围，后续可增加指定历史版本的批量纠错。对模型提取和复杂时间含义的评估仍需真实对话体验，自动测试只证明本轮覆盖的接线和规则。
+
+### 用户实际对话复核与界面更新
+
+2026-11-26 核对两个最新测试会话：生活范围 v1→v6，工作范围 v1→v2，8 条用户依据和 14 条变更事件均能对应。生活的“人的感受”标为 corrected；普通“效率”陈述先 pending，用户确认后追加正式版本，原待确认版本以 rejected 结束；随后生活撤回、工作失效。最终 active=0、pending=0、profile=0，新会话先读当前事实为空，再读历史解释两者均不再有效，回答与引用正确。版本链、来源哈希、事件最终快照、SQLite integrity_check 与外键检查均无异常。
+
+rejected 在这个设计中表示待确认条目已由正式确认版本接替，不等于“效率这个内容被用户否定”。界面将其显示为“待确认版本已被取代”，并保留说明。历史对话中的检索报告显示当时的 active 是正常快照，不应被改写成今天的状态。
+
+新版弹窗用项目已有的官方 Radix Dialog 提供模态、焦点约束、Esc 关闭及焦点返回；应用自写布局和样式，未修改官方组件源码。左侧按空间/属性/场景分组，右侧展示版本时间线，另提供空间切换、搜索和状态筛选。日期以北京时间显示；原文、原因、来源与事件保留。真实生产服务加隐藏 Electron 的隔离测试通过，截图为 data/fact-memory-ui-desktop.png 和 data/fact-memory-ui-mobile.png；没有操作或更改真实事实记录。
+
+下一阶段建议：任务状态和子任务验收 → 持久化等待/继续 → 进程重启后恢复。Workflow 提供执行编排与持久化边界，验收条件仍由应用定义。第一例可用测试文件夹：列清单→预览复制方案→等待确认→执行复制→核对目标文件及哈希→报告。外部操作超时需先查实际结果，不能因 Workflow 支持重试就盲目重放。Workflow 的运行存储不默认等于现有 SQLite；先验证本地后端及 Windows/Next/Electron 的适配，再选择后端。本轮仅调研，没有安装或接入。
+
+参考：[Workflow Hooks](https://workflow-sdk.dev/docs/foundations/hooks)、[Workflow 幂等性](https://workflow-sdk.dev/docs/foundations/idempotency)。
