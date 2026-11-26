@@ -7,6 +7,7 @@ import type { ChatUIMessage } from '../../app/chat-message.tsx';
 import type { ReasoningEffort } from '../agent/model-routing.ts';
 import { AttachmentStore } from './attachments.ts';
 import { schema } from './schema.ts';
+import { factSchema } from './fact-memory.ts';
 
 export type ChatSession = { id: string; model: string; messages: ChatUIMessage[]; textHistoryThrough?: string; effort?: ReasoningEffort; revision?: number; running?: boolean; lastRunId?: string };
 export type ChatHistory = { sessions: ChatSession[]; active: string; revision?: number };
@@ -45,7 +46,7 @@ export class RolloutStore {
       this.db.pragma('foreign_keys = ON'); this.db.pragma('journal_mode = WAL'); this.db.pragma('synchronous = FULL');
       sqliteVec.load(this.db);
       if (Number(this.db.pragma('user_version', { simple: true })) > 1) throw new Error('数据库版本高于当前程序，请勿降级覆盖。');
-      this.db.transaction(() => { this.db.exec(schema); this.migrateLegacy(); this.db.pragma('user_version = 1'); }).immediate();
+      this.db.transaction(() => { this.db.exec(schema); this.db.exec(factSchema); this.migrateLegacy(); this.db.pragma('user_version = 1'); }).immediate();
     } catch (error) { this.db.close(); throw error; }
   }
   private meta(key: string) { return (this.db.prepare('SELECT value FROM meta WHERE key=?').get(key) as { value: string } | undefined)?.value; }
@@ -210,6 +211,15 @@ export class RolloutStore {
     for (const row of this.db.prepare('SELECT body_json FROM messages WHERE session_id=? ORDER BY position').all(sessionId)) {
       const body = JSON.parse((row as { body_json: string }).body_json);
       yield JSON.stringify({ record: 'message', message: inline ? this.assets.hydrate(body) : displayAssets(body) }) + '\n';
+    }
+    for (const fact of this.db.prepare('SELECT * FROM fact_versions WHERE source_session_id=? ORDER BY id').all(sessionId)) {
+      yield JSON.stringify({record:'fact-version',...fact as object}) + '\n';
+    }
+    for (const evidence of this.db.prepare('SELECT * FROM fact_evidence WHERE source_session_id=? ORDER BY id').all(sessionId)) {
+      yield JSON.stringify({record:'fact-evidence',...evidence as object}) + '\n';
+    }
+    for (const event of this.db.prepare('SELECT * FROM fact_events WHERE source_session_id=? OR fact_id IN (SELECT id FROM fact_versions WHERE source_session_id=?) ORDER BY seq').all(sessionId,sessionId)) {
+      yield JSON.stringify({record:'fact-event',...event as object}) + '\n';
     }
     for (const run of this.db.prepare('SELECT id FROM runs WHERE session_id=? ORDER BY started_at,rowid').all(sessionId)) yield* this.runExport((run as { id: string }).id, inline);
     for (const attachment of this.assets.forSession(sessionId)) yield JSON.stringify({ record: 'attachment', ...attachment, url: `/api/attachments/${attachment.id}` }) + '\n';

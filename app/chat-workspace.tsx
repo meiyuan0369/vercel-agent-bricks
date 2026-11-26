@@ -1,5 +1,7 @@
 'use client';
 
+import { FactMemoryPanel } from './fact-memory-panel.tsx';
+
 import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport, isToolUIPart, type FileUIPart } from 'ai';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
@@ -258,6 +260,7 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
     <section className="chat-panel" aria-label="当前对话">
       <header className="chat-header">
         <span className="header-title">{titleFor({ ...session, messages })}</span>
+        <FactMemoryPanel />
         <a className="export-link" href={`/api/history/export?sessionId=${session.id}`}>导出 JSONL</a>
       </header>
 

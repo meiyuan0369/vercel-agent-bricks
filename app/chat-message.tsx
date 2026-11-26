@@ -6,6 +6,7 @@ import { normalizeMathDelimiters } from '@/lib/normalize-math.ts';
 import type { GuardSummary } from '../src/agent/run-guard.ts';
 import { attachmentPreviews, readableTrace } from '../lib/attachment-previews.ts';
 import type { RetrievalReport } from '../src/storage/memory-index.ts';
+import { factLabels } from './fact-memory-panel.tsx';
 
 export type ChatMessageMetadata = {
   runId?: string;
@@ -18,7 +19,7 @@ export type ChatMessageMetadata = {
 };
 export type ChatUIMessage = UIMessage<ChatMessageMetadata>;
 
-const toolLabels: Record<string, string> = { getLocalTime: '读取本机时间', readTextFile: '读取项目文件', webSearch: '搜索网页' };
+const toolLabels: Record<string, string> = { getLocalTime: '读取本机时间', readTextFile: '读取项目文件', webSearch: '搜索网页', rememberFact:'保存/更正事实记忆',recallFacts:'读取事实版本' };
 
 function Attachments({ value }: { value: unknown }) {
   return <div className="attachment-previews">{attachmentPreviews(value).map(file => <div key={file.url}>
@@ -91,11 +92,13 @@ export function ChatMessage({ message, streaming }: { message: ChatUIMessage; st
                 <p>历史检索结果 · {message.metadata.retrieval.error ? '检索失败，本轮未注入历史' : message.metadata.retrieval.mode === 'rag' ? '已供本轮 RAG 使用' : '旧版实验记录，仅展示'}</p>
                 <p className="activity-label">模型：{message.metadata.retrieval.model} · 新建/更新 {message.metadata.retrieval.indexed} 段 · 共 {message.metadata.retrieval.candidates} 段 · {(message.metadata.retrieval.elapsedMs/1000).toFixed(2)} 秒</p>
                 {message.metadata.retrieval.method && <p className="activity-label">{message.metadata.retrieval.method} · 向量候选 {message.metadata.retrieval.vectorCandidates} · 关键词候选 {message.metadata.retrieval.keywordCandidates}<br />检索词：{message.metadata.retrieval.queryTerms?.join('、')}</p>}
+                {message.metadata.retrieval.factNamespace && <p className="activity-label">事实空间 {message.metadata.retrieval.factNamespace} · {message.metadata.retrieval.factHistory ? '含历史版本，失效值仅供追溯' : '仅当前有效事实'} · 以下状态为检索时快照，最新状态见顶部“事实记忆”</p>}
                 {message.metadata.retrieval.error && <p className="chat-notice">检索未完成：{message.metadata.retrieval.error}</p>}
                 {!message.metadata.retrieval.error && !message.metadata.retrieval.hits.length && <p>未找到历史片段。</p>}
                 {message.metadata.retrieval.hits.map(hit => <details key={hit.id}>
                   <summary>记忆#{hit.id} · {hit.kind} · 余弦距离 {hit.distance.toFixed(4)}（越小越近，不代表事实可信度）{message.metadata?.retrieval?.mode === 'rag' ? (hit.eligible ?? hit.distance <= 0.45) ? ' · 已注入' : ' · 相关性不足，未注入' : ''}</summary>
                   {hit.fusionScore !== undefined && <p className="activity-label">向量排名 {hit.vectorRank??'未入围'} · 关键词排名 {hit.keywordRank??'未入围'} · RRF {hit.fusionScore.toFixed(5)}<br />命中词：{hit.matchedTerms?.join('、')||'无'} · 完整标识：{hit.exactTerms?.join('、')||'无'} · {hit.eligibilityReason}</p>}
+                  {hit.factId && <p className="activity-label">事实#{hit.factId} · {hit.factKey} · {hit.factScope} · v{hit.factVersion} · {hit.factStatus && factLabels[hit.factStatus]}<br/>前一版本 {hit.previousFactId ? `事实#${hit.previousFactId}` : '无'} · 有效区间 {hit.validFrom ?? '未确认'} 至 {hit.validTo ?? '未设定'}</p>}
                   <p className="user-text">{hit.text}</p>
                   <p className="activity-label">会话 {hit.sessionId} · 来源 {hit.sourceId} · {hit.updatedAt}</p>
                   {hit.kind === 'tool' && <a className="export-link" href={`/api/runs/${hit.sourceId}`}>打开来源运行记录 JSONL</a>}

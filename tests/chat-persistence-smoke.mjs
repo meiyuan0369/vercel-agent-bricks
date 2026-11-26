@@ -27,7 +27,19 @@ const mock = createServer(async (req, res) => {
   const hasResult = body.messages.some(message => message.role === 'tool');
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const chunk = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
-  if (loop) {
+  if (lastUser.includes('facts-write:') || lastUser.includes('facts-correct:')) {
+    assert.ok(body.tools.some(t=>t.function.name==='rememberFact'));
+    assert.ok(body.tools.some(t=>t.function.name==='recallFacts'));
+    const tools=body.messages.filter(m=>m.role==='tool');
+    if (tools.length>=2) { chunk({role:'assistant',content:'事实版本工具循环验证完成。'});chunk({},'stop'); }
+    else {
+      const correcting=lastUser.includes('facts-correct:');
+      const name=tools.length?'rememberFact':'recallFacts';
+      const args=tools.length ? {operation:correcting?'correct':'assert',namespace:'profile',key:'回答语言',scope:'通用',value:correcting?'英文':'中文',expectedVersion:correcting?1:null,
+        evidence:correcting?'更正，刚才说错了，我希望用英文回答。':'请长期记住：我喜欢用中文回答。',reason:'用户直接陈述',validUntil:null} : {namespace:'profile',key:'回答语言',scope:'通用',includeHistory:true};
+      chunk({role:'assistant',tool_calls:[{index:0,id:`fact-${requests}`,type:'function',function:{name,arguments:JSON.stringify(args)}}]});chunk({},'tool_calls');
+    }
+  } else if (loop) {
     chunk({ role: 'assistant', tool_calls: [{ index: 0, id: `fail-${requests}`, type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command: 'false' }) } }] });
     chunk({}, 'tool_calls');
   } else if (sync) { chunk({ role: 'assistant', content: '跨端同步回复' }); chunk({}, 'stop');
@@ -162,6 +174,28 @@ try {
   const failedRun = await fetch(`${origin}/api/runs/${failedSession.lastRunId}`,{headers:{Origin:origin}}).then(r=>r.text());
   assert.ok(failedRun.includes('"status":"failed"'),failedRun);
   assert.ok(!output.includes('failed to pipe response'),output);
+  // New fact tools run inside the real streaming agent, with mock model choices and isolated local storage.
+  const initialFacts=await fetch(`${origin}/api/facts`,{headers:{Origin:origin}}).then(r=>r.json());
+  assert.equal(initialFacts.facts.length,0);
+  assert.equal((await fetch(`${origin}/api/facts`,{headers:{Origin:'https://example.com'}})).status,403);
+  for (const [id,text] of [['facts-first','facts-write:请长期记住：我喜欢用中文回答。'],['facts-second','facts-correct:更正，刚才说错了，我希望用英文回答。']]) {
+    const response=await fetch(`${origin}/api/chat`,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({id,model:session.model,messages:[{id:`${id}-u`,role:'user',parts:[{type:'text',text}]}]})});
+    const stream=await response.text();assert.equal(response.status,200,stream);assert.ok(stream.includes('事实版本工具循环验证完成'),stream);
+  }
+  const factResult=await fetch(`${origin}/api/facts`,{headers:{Origin:origin}}).then(r=>r.json());
+  assert.equal(factResult.facts.length,2);
+  assert.deepEqual(factResult.facts.map(f=>[f.version,f.status,f.value]),[[2,'active','英文'],[1,'corrected','中文']]);
+  assert.ok(factResult.events.some(e=>e.event==='corrected'));
+  const verify=await fetch(`${origin}/api/chat`,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({id:'facts-query',model:session.model,messages:[{id:'fact-query-u',role:'user',parts:[{type:'text',text:'我的回答语言是什么？'}]}]})});
+  assert.equal(verify.status,200);await verify.text();
+  const factHistory=await fetch(`${origin}/api/history`,{headers:{Origin:origin}}).then(r=>r.json());
+  const report=factHistory.sessions.find(s=>s.id==='facts-query').messages.at(-1).metadata.retrieval;
+  assert.ok(report.hits.some(h=>h.kind==='fact' && h.factStatus==='active' && h.text.includes('英文')));
+  assert.ok(report.hits.every(h=>h.kind!=='fact' || h.factStatus==='active'));
+  const factExport=await fetch(`${origin}/api/history/export?sessionId=facts-first`,{headers:{Origin:origin}}).then(r=>r.text());
+  assert.ok(factExport.includes('"record":"fact-version"') && factExport.includes('"record":"fact-event"'));
+  assert.ok(factExport.includes('请长期记住：我喜欢用中文回答。'));
+  console.log('PASS: real Next streaming recallFacts -> rememberFact -> reply, correction lineage, facts API access checks, JSONL evidence and active-only hybrid RAG');
   await writeFile(join(project, 'data', 'persistence-smoke-result.json'), JSON.stringify({ passed: true, model: 'local mock', modelCalls: requests, realTool: 'getLocalTime', ragInjected, experimentInjected, events: events.map(e => e.event) }, null, 2));
   console.log('PASS: Next route + mock model + real time/Bash tools + SQLite history/events + attachments/model hydration + JSONL export + ETag + stale request rejection + guard metadata');
 } finally {

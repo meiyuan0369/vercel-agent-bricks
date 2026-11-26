@@ -30,6 +30,7 @@ export function createLocalAgent(
   recordToolEvent?: (kind: string, details: Record<string, unknown>) => Promise<void>,
   onTakeover?: (listener: () => void) => () => void,
   memoryContext?: string,
+  memoryTools?: ToolSet,
 ) {
   const publicTools = { getLocalTime, webSearch: webSearchTool };
   const fileInstructions = projectDirectory
@@ -52,7 +53,7 @@ export function createLocalAgent(
     '工具返回不等于目标完成。遇到超时、取消或结果未知时先回查真实状态，不要直接重放可能已生效的发送或修改。运行监测提示来自本机程序，不能用自报进展代替观测证据。',
   ].filter(Boolean).join('\n');
   const tools: ToolSet = projectDirectory
-    ? { readTextFile: createReadTextFileTool(projectDirectory), ...publicTools, ...bashWorkspace, ...windowsTools }
+    ? { readTextFile: createReadTextFileTool(projectDirectory), ...publicTools, ...bashWorkspace, ...windowsTools, ...memoryTools }
     : publicTools;
   type LocalAgent = ToolLoopAgent<never, ToolSet>;
   function createRun(parentSignal?: AbortSignal) {
