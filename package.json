@@ -14,6 +14,9 @@
     "ui": "next dev --hostname 127.0.0.1 --port 3000",
     "desktop": "node desktop/start.mjs",
     "desktop:pack": "node desktop/pack.mjs",
+    "sandbox:setup": "node --env-file-if-exists=.env src/sandbox/manage.ts setup",
+    "sandbox:status": "node --env-file-if-exists=.env src/sandbox/manage.ts status",
+    "sandbox:stop": "node --env-file-if-exists=.env src/sandbox/manage.ts stop",
     "typecheck:ui": "tsc --project tsconfig.ui.json"
   },
   "dependencies": {

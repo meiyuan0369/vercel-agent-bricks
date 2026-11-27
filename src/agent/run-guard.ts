@@ -82,6 +82,7 @@ export function classifyOutcome(value: unknown, threw = false, toolName = ''): T
   }
   if (value && typeof value === 'object') {
     const item = value as Record<string, unknown>;
+    if(item.timedOut===true)return 'timed-out';
     if (['USER_CONTROL', 'TAKEOVER_PENDING', 'CONTROL_DENIED', 'CONTROL_UNAVAILABLE'].includes(String(item.code))) return 'blocked';
     if (item.isError === true || item.success === false || (typeof item.exitCode === 'number' && item.exitCode !== 0)) return 'failed';
   }
@@ -136,7 +137,7 @@ export class RunGuard {
       return;
     }
     if (outcome === 'timed-out') {
-      this.halt('tool-timeout', 'PowerShell 已报告超时，停止后续调用。独立启动的程序及外部操作结果需要核实，不能直接重放。');
+      this.halt('tool-timeout', `${name} 已报告超时，停止后续调用。请查看工具的清理结果并核实状态，不能直接重放。`);
       return;
     }
     // Releasing control is cleanup, not evidence of task progress.

@@ -7,8 +7,10 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import {RolloutStore} from '../src/storage/chat-store.ts';
 import {WorkStore} from '../src/tasks/work-store.ts';
+import {DockerCodeSandbox} from '../src/sandbox/docker.ts';
 const project=resolve(import.meta.dirname,'..'),root=join(project,'data');await mkdir(root,{recursive:true});const dir=await mkdtemp(join(root,'dynamic-work-test-'));
 const issued=new Map(),networkFailures=new Map(),longRunChecks=new Map(); const wait=ms=>new Promise(r=>setTimeout(r,ms));let calls=0,routingCalls=0,downloadCount=0,child,origin='',log='',baseURL='';
+let sandboxWorkspace;
 const mock=createServer(async(req,res)=>{
   if(req.url==='/fixture.txt'){downloadCount++;res.end('durable download fixture\n');return;}
   let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);calls++;
@@ -28,7 +30,24 @@ const mock=createServer(async(req,res)=>{
   const state=JSON.parse(system.split('当前任务状态与恢复观测（以此为准）：').at(-1));
   if(goal.includes('network-retry-fixture')&&state.planVersion>0&&(networkFailures.get(workspace)??0)<2){networkFailures.set(workspace,(networkFailures.get(workspace)??0)+1);res.writeHead(503,{'Content-Type':'application/json'});res.end(JSON.stringify({error:{message:'Fixture temporary network failure'}}));return;}
   let name,input;
-  if(!state.planVersion){name='updatePlan';input={expectedVersion:0,goal:'下载并生成说明',reason:'两个有依赖的子任务，文件分别验收',steps:[{id:'download',title:'下载测试文档',allowedTools:['downloadFile'],dependsOn:[],preconditions:[],acceptance:[{kind:'file',path:join(workspace,'download.txt'),type:'file',minBytes:5,contains:'durable download fixture'}]},{id:'report',title:'写入使用说明',allowedTools:['writeText'],dependsOn:['download'],preconditions:[{kind:'file',path:join(workspace,'download.txt'),type:'file',contains:'durable download fixture'}],acceptance:[{kind:'file',path:join(workspace,'report.md'),type:'file',contains:'验证通过'}]}]};}
+  if(goal.includes('sandbox-code-fixture')){
+    const hash=createHash('sha256').update('第100个素数：541\n').digest('hex'),path=join(workspace,'sandbox-artifacts','prime-result-'+hash.slice(0,16)+'.txt');
+    const done=toolName=>body.messages.some(m=>m.role==='tool'&&issued.get(m.tool_call_id)?.input?.toolName===toolName&&m.content.includes('"outcome":"returned"'));
+    if(!state.planVersion){name='updatePlan';input={expectedVersion:0,goal:'在沙箱计算并显式导出验收',reason:'只在容器执行生成代码，独立核对导出文件',steps:[{id:'code',title:'隔离计算、导出并验收',allowedTools:['sandboxBash','sandboxExportFile'],dependsOn:[],preconditions:[],acceptance:[{kind:'file',path,type:'file',contains:'第100个素数：541',sha256:hash}]}]};}
+    else if(!done('sandboxBash')){name='performAction';input={subtaskId:'code',toolName:'sandboxBash',input:{command:`python - <<'PY'
+from pathlib import Path
+p=[];n=2
+while len(p)<100:
+ if all(n%d for d in range(2,int(n**.5)+1)): p.append(n)
+ n+=1
+Path('prime-result.txt').write_text('第100个素数：'+str(p[-1])+'\\n',encoding='utf-8')
+print(p[-1])
+PY`}};}
+    else if(!done('sandboxExportFile')){name='performAction';input={subtaskId:'code',toolName:'sandboxExportFile',input:{path:'/workspace/prime-result.txt'}};}
+    else if(state.plan.steps[0].status!=='verified'){name='verifySubtask';input={subtaskId:'code'};}
+    else {name='completeTask';input={summary:'真实Docker计算、导出文件及SHA-256均已独立验收'};}
+  }
+  else if(!state.planVersion){name='updatePlan';input={expectedVersion:0,goal:'下载并生成说明',reason:'两个有依赖的子任务，文件分别验收',steps:[{id:'download',title:'下载测试文档',allowedTools:['downloadFile'],dependsOn:[],preconditions:[],acceptance:[{kind:'file',path:join(workspace,'download.txt'),type:'file',minBytes:5,contains:'durable download fixture'}]},{id:'report',title:'写入使用说明',allowedTools:['writeText'],dependsOn:['download'],preconditions:[{kind:'file',path:join(workspace,'download.txt'),type:'file',contains:'durable download fixture'}],acceptance:[{kind:'file',path:join(workspace,'report.md'),type:'file',contains:'验证通过'}]}]};}
   // Exercise the real durable loop beyond both the SDK's 20-step default and
   // the application's former 40-step cap, without paid model requests.
   else if((goal.includes('long-run-fixture')||goal.includes('route-switch-fixture'))&&(longRunChecks.get(workspace)??0)<(goal.includes('long-run-fixture')?41:4)){longRunChecks.set(workspace,(longRunChecks.get(workspace)??0)+1);name='getPlan';input={};}
@@ -126,13 +145,16 @@ try{
   const previousPaused=await until(switchingId,t=>t.state==='paused');assert.ok(previousPaused.waitingToken);assert.equal((await route('继续',switchingId)).body.taskId,switchingId);await until(switchingId,t=>t.state==='completed');
   await stop();await boot();const restoredRouting=await fetch(origin+'/api/tasks?sessionId='+routeSession,{headers:{Origin:origin}}).then(r=>r.json());assert.equal(restoredRouting.tasks[0].id,switchingId);assert.equal(restoredRouting.tasks.length,4);assert.ok(restoredRouting.routing.find(r=>r.messageId===unclear.body.messageId).resolvedBy);
   const routeExport=await fetch(origin+'/api/history/export?sessionId='+routeSession,{headers:{Origin:origin}}).then(r=>r.text());assert.ok(routeExport.includes('work-routing'));
+  const sandboxId=randomUUID();const sbCreated=await api({action:'create',id:sandboxId,sessionId:randomUUID(),model:'default/relay/fixture',goal:'sandbox-code-fixture：执行生成算法，导出报告并独立验收'});assert.equal(sbCreated.status,202);sandboxWorkspace=sbCreated.body.workspace;
+  const sbDone=await until(sandboxId,t=>t.state==='completed');assert.equal(sbDone.plan.steps[0].status,'verified');assert.ok(sbDone.events.some(e=>e.event==='tool-end'&&e.body_json.includes('sandboxBash')&&e.body_json.includes('local-docker')));assert.ok(sbDone.events.some(e=>e.event==='tool-end'&&e.body_json.includes('sandboxExportFile')));
+  console.log('PASS: durable Workflow -> real Docker generated code -> explicit artifact export -> independent file/hash acceptance');
   console.log(JSON.stringify({passed:true,checks:['durable WorkflowAgent','explicit initial/manual approval','pause and full restart','no duplicate download','version/acceptance guards','model API failure resumes same run through message','live requirement update auto-replans','completed task follow-up keeps task/workspace','legacy failed task retried in same conversation','deduplicated user messages and model receipts','complete work JSONL export','over 40 model calls in one durable execution'],longRunModelCalls:longTask.modelCalls,modelCalls:calls,downloadCount}));
   if(process.env.WORKFLOW_UI==='1'){
     await wait(500);const seed=new RolloutStore(dir),seedTasks=new WorkStore(seed);seedTasks.update(oldId,'agent-failed',t=>{t.state='failed';t.error='Legacy UI retry fixture';},{message:'Legacy UI retry fixture'});
     await wait(25);const sibling=seedTasks.create({id:randomUUID(),sessionId:oldSession,owner:process.env.SMOKE_DEV==='1'?'web':'desktop',model:'default/relay/fixture',goal:'同一旧对话中后来完成的另一条任务'});seedTasks.update(sibling.id,'task-verified',t=>{t.state='completed';t.answer='历史任务已完成';},{summary:'历史任务已完成'});seedTasks.select(oldSession,sibling.id);seed.messages(oldSession,sibling.model,[{id:'legacy-sibling-user',role:'user',parts:[{type:'text',text:sibling.goal}]}]);seed.close();
     const ui=spawn(join(project,'node_modules/electron/dist/electron.exe'),['tests/workflow-ui.cjs'],{cwd:project,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,WORK_UI_ORIGIN:origin,WORK_UI_PROFILE:join(dir,'electron'),WORK_UI_RESULT:join(dir,'ui.json'),WORK_UI_LEGACY_TASK:oldId}});let out='';ui.stdout.on('data',b=>out+=b);ui.stderr.on('data',b=>out+=b);const code=await new Promise(r=>ui.on('exit',r));assert.equal(code,0,out);console.log(await readFile(join(dir,'ui.json'),'utf8'));
   }
-}catch(error){await writeFile(join(project,'data','dynamic-work-test-error.log'),log);throw error;}finally{await stop();await new Promise(r=>mock.close(r));if(dirname(dir)!==root||!basename(dir).startsWith('dynamic-work-test-'))throw Error('Unsafe cleanup');await rm(dir,{recursive:true,force:true,maxRetries:40,retryDelay:150});}
+}catch(error){await writeFile(join(project,'data','dynamic-work-test-error.log'),log);throw error;}finally{if(sandboxWorkspace)await new DockerCodeSandbox('work:'+sandboxWorkspace).stop();await stop();await new Promise(r=>mock.close(r));if(dirname(dir)!==root||!basename(dir).startsWith('dynamic-work-test-'))throw Error('Unsafe cleanup');await rm(dir,{recursive:true,force:true,maxRetries:40,retryDelay:150});}
 
 
 

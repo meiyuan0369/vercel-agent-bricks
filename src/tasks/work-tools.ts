@@ -7,6 +7,7 @@ import {webSearchTool} from '../agent/web-search.ts';
 import {classifyOutcome} from '../agent/run-guard.ts';
 import type {Criterion,Check} from './work-types.ts';
 import {browserAddressCommand} from './browser-address.ts';
+import {createDockerSandboxTools,invokeSandboxTool} from '../sandbox/tools.ts';
 
 export function textOf(value:unknown):string{
   if(typeof value==='string'){try{const parsed=JSON.parse(value);if(Array.isArray(parsed)||typeof parsed==='string')return textOf(parsed);}catch{}return value;}
@@ -77,13 +78,15 @@ export async function checkCriterion(c:Criterion):Promise<Check>{
   }catch(error){return {criterion:c,status:(error as NodeJS.ErrnoException).code==='ENOENT'?'failed':'unknown',observedAt,evidence:(error as Error).message};}
 }
 export async function checkAll(criteria:Criterion[]){const results:Check[]=[];for(const c of criteria)results.push(await checkCriterion(c));return results;}
-export async function toolCatalog(){const tools=await nativeTools();return Promise.all(Object.entries(tools).map(async([name,t])=>({name,description:t.description,inputSchema:await asSchema(t.inputSchema).jsonSchema})));}
+export async function toolCatalog(root?:string){const tools={...await nativeTools(),...(root?await createDockerSandboxTools('work:'+root,root):{})};return Promise.all(Object.entries(tools).map(async([name,t])=>({name,description:t.description,inputSchema:await asSchema(t.inputSchema).jsonSchema})));}
 export async function executeAction(root:string,name:string,input:Record<string,unknown>,callId:string){
+  if(name.startsWith('sandbox'))return invokeSandboxTool(root,name,input,callId);
   if(name==='downloadFile'){if(typeof input.url!=='string'||typeof input.path!=='string')throw Error('downloadFile 需要 url/path');return download(root,{url:input.url,path:input.path});}
   if(name==='writeText'){if(typeof input.path!=='string'||typeof input.text!=='string')throw Error('writeText 需要 path/text');return writeNew(root,input.path,Buffer.from(input.text));}
   return invokeNative(name,input,callId);
 }
-export async function executeObservation(name:string,input:Record<string,unknown>){
+export async function executeObservation(name:string,input:Record<string,unknown>,root?:string){
+  if(name==='sandboxReadFile'){if(!root)throw Error('缺少沙箱任务范围');return invokeSandboxTool(root,name,input,'work-sandbox-read');}
   if(name==='webSearch')return webSearchTool.execute!(input as {query:string},{toolCallId:'work-search',messages:[],context:{}});
   if(name==='readFile'){if(typeof input.path!=='string')throw Error('需要 path');const info=await stat(input.path);if(info.size>64*1024)throw Error('只读文本最大64KB');return {path:input.path,text:await readFile(input.path,'utf8')};}
   if(!['windows_Snapshot','windows_Scrape'].includes(name))throw Error('观察工具只允许 Snapshot、Scrape、readFile、webSearch');

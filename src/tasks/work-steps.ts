@@ -33,7 +33,7 @@ export async function initializeWorkStep(id:string){
   const history=[{role:'user',content:task.goal}];
   // RAG remains local; retrieval failures do not prevent task recovery.
   let memory:unknown;try{const {MemoryIndex}=await import('../storage/memory-index.ts');memory=(await new MemoryIndex(store.store).search(task.goal)).hits.filter(h=>h.eligible??h.distance<=0.45);}catch{memory=[];}
-  return {task,history,memory,continuation:store.context(id),tools:await toolCatalog()};
+  return {task,history,memory,continuation:store.context(id),tools:await toolCatalog(task.workspace)};
 }
 export async function gateWorkStep(id:string){
   'use step';
@@ -77,7 +77,7 @@ export async function planWorkStep(id:string,input:PlanInput&{expectedVersion:nu
 export async function observeWorkStep(id:string,name:string,input:Record<string,unknown>){
   'use step';
   const s=workStore(),generation=s.get(id).resumeGeneration;
-  try{const output=await executeObservation(name,input);s.update(id,'observation',()=>{},{name,input,output,generation});evaluateWorkGuard(id,generation);return output;}catch(error){const output={error:(error as Error).message};s.update(id,'observation',()=>{},{name,input,output,failed:true,generation});evaluateWorkGuard(id,generation);return output;}
+  try{const output=await executeObservation(name,input,s.get(id).workspace);s.update(id,'observation',()=>{},{name,input,output,generation});evaluateWorkGuard(id,generation);return output;}catch(error){const output={error:(error as Error).message};s.update(id,'observation',()=>{},{name,input,output,failed:true,generation});evaluateWorkGuard(id,generation);return output;}
 }
 export async function performWorkStep(id:string,subtaskId:string,name:string,input:Record<string,unknown>,callId:string){
   'use step';

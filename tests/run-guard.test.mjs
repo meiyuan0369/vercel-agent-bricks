@@ -49,6 +49,8 @@ test('changing click coordinates does not manufacture progress; novel observatio
 test('only known result fields classify failure; document text and image/cursor noise do not', () => {
   assert.equal(classifyOutcome({ content: 'error: this is a document example' }), 'returned');
   assert.equal(classifyOutcome({ isError: true }), 'failed');
+  assert.equal(classifyOutcome({timedOut:true,exitCode:124},false,'sandboxBash'),'timed-out');
+  const sandboxTimeout=new RunGuard();sandboxTimeout.record('sandboxBash',{}, {timedOut:true,exitCode:124});assert.equal(sandboxTimeout.summary().reason,'tool-timeout');assert.match(sandboxTimeout.summary().message,/sandboxBash/);
   assert.equal(classifyOutcome('Response: error example\nStatus Code: 0', false, 'windows_PowerShell'), 'returned');
   assert.equal(classifyOutcome('Response: failure\nStatus Code: 1', false, 'windows_PowerShell'), 'failed');
   assert.equal(classifyOutcome('Response: partial\nStatus Code: timed out', false, 'windows_PowerShell'), 'timed-out');

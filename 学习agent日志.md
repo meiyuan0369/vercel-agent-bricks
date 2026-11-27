@@ -1,5 +1,7 @@
 # 学习 Agent 日志
 
+- 2026-11-27：用现有官方 bash-tool 接入本地 Docker 代码沙箱，准备 Python/Node 镜像；网页/桌面支持隔离执行、显式文件导入导出及工作流文件/哈希验收。验证无主机挂载/密钥继承、禁网、非 root、资源上限与超时清理；保存长任务/交互 stdin 的固定基线。eve 独立入口与终端会话管理仍只调研，未安装。
+
 - 2026-11-27：增加同会话的任务意图路由：明确指令优先、模型结构化判断、程序校验并新建/续接；歧义先澄清。新任务隔离目标/计划/模型上下文，执行中切换先暂停旧任务，SQLite 保存归属判断与当前任务，底部只显示当前任务进度。未修改 Vercel 源码；沙箱、终端会话、并行与响应优化本轮仅分析。
 
 - 2026-11-27：复核旅行资料包：预算 860 元、作者及三个源文件的字节数/哈希正确；窗口验收未通过后任务被取消。发现应用把同一会话的所有新目标强制追加到旧任务，导致旧下载计划混入旅行计划；任务边界本轮仅分析。按要求取消聊天与工作模型调用次数上限，保留防循环、超时、接管和暂停。
@@ -142,6 +144,16 @@ vercel-ai-sdk-cli/
 │   │   ├── keyword-search.ts         [AI 编写] ICU 中文分词、停用词、软件别名、完整技术标识编码与安全 FTS 查询
 │   │   ├── export-response.ts        [AI 编写] 一致性快照转为可下载 JSONL 响应
 │   │   └── local-request.ts          [AI 编写] 限定历史、导出和附件 API 的本机同源请求
+│   ├── sandbox/
+│   │   ├── docker.ts                  [AI 编写] 调用 Docker 开源引擎的隔离后端、作用域锁、资源策略、文件传输与取消清理
+│   │   ├── tools.ts                   [AI 编写] 复用官方 bash-tool 的三种工具，追加显式主机文件导入/导出；未改官方包
+│   │   ├── manage.ts                  [AI 编写] sandbox:setup/status/stop，只管理当前项目容器
+│   │   ├── README.md                  [AI 编写] 运行边界、使用步骤、两个终端实验的提示词与验收目标
+│   │   └── image/
+│   │       ├── Dockerfile             [AI 编写] 官方 Python 与 Node 基础镜像，镜像内固定实验程序
+│   │       ├── .dockerignore          [AI 编写] 只允许镜像配置和两份实验脚本进入构建上下文
+│   │       ├── long_task.py           [AI 编写] 固定进度/结果实验，默认120秒，输出 runId 与 PID
+│   │       └── interactive_task.py    [AI 编写] 随机挑战、后续 stdin 输入与成功结果实验
 │   ├── tasks/
 │   │   ├── work-types.ts             [AI 编写] Zod 计划/验收 schema、状态、依赖、执行尝试与需求版本
 │   │   ├── plan-policy.ts            [AI 编写] 内部计划自动放行，用户明确要求时首次确认，保留手动策略用于测试
@@ -180,6 +192,7 @@ vercel-ai-sdk-cli/
 │   ├── fact-panel-ui.cjs            [AI 编写] 验证分组、版本/状态、搜索/筛选、Esc/焦点及桌面/窄屏截图，不调用模型
 │   ├── work.test.mjs                  [AI 编写] 计划版本/依赖、批准与允许工具、前提、未知结果防重放和最终复核
 │   ├── work-intent.test.mjs           [AI 编写] 明确指令优先、跨会话目标拒绝、歧义澄清与执行边界交接验证
+│   ├── sandbox.test.mjs               [AI 编写] 路径、惰性注册、真实 Docker 约束、传输/导出/哈希、EOF 与超时清理
 │   ├── workflow.integration.mjs      [AI 编写] 官方 WorkflowAgent + 本机模型，验证动态计划、版本审批、暂停、换端口重启及突然退出
 │   ├── workflow-ui.cjs               [AI 编写] 隐藏 Electron 验证工作模式、输入区创建任务、批准、暂停/刷新/继续和窄屏
 │   ├── run-guard.test.mjs             [AI 编写] 防循环、取消、接管、批次拦截和原生 SDK 集成测试
@@ -1841,3 +1854,39 @@ AI SDK 已能执行同一模型步骤中的多个工具调用，toolCallConcurre
 响应时间应拆开量：消息路由、RAG/Embedding、MCP 冷启动或复用、模型首个输出/整步耗时、工具执行、独立验收、Workflow 存储与 UI 刷新。更换更快 LLM 不能消除工具等待，连接复用也不能消除 70 次串行模型决策。优先测量各段和调用次数，再考虑减少无效往返、压缩冗余工具输出、对只读任务有限并行、选择合适模型/推理强度与复用连接。工作 UI 当前按完成步骤轮询，不显示字时不一定是模型尚未输出。
 
 参考：https://github.com/vercel/ai/blob/main/content/docs/03-ai-sdk-core/15-tools-and-tool-calling.mdx
+
+## 34. 将代码执行接入真正的本地隔离环境（2026-11-27）
+
+### 本轮选择与源码来源
+
+本机已有 Docker Desktop，启动 Linux 引擎后下载官方基础镜像，构建 local-agent-code-sandbox:1。基于官方 bash-tool 的公开 Sandbox 接口实现 Docker 后端，保留官方 Bash、读文件和写文件工具，增加明确的文件导入/导出。没有安装 eve，也没有新增 npm run eve；eve 双入口、终端会话与并行调度仍是分析方案。
+
+这不是 @vercel/sandbox 云服务，不需要新增 Vercel 密钥或支付其沙箱费用。镜像实际验证 Python 3.14.10 与 Node.js v24.22.3；镜像构建上下文约2KB，只包含 Dockerfile 和两份固定实验程序，不包含项目源码、.env 或聊天记录。官方 bash-tool 包未修改，Docker 策略、数据传递和应用接线由本项目实现。
+
+### 隔离与数据边界
+
+沙箱按聊天会话/工作任务生成独立容器名，复用前核对项目标签和隔离策略。代码以非 root 的 10001 用户运行；根文件系统只读、删除 capabilities、禁止提权、禁网，不挂载主机目录或 Docker socket，不继承 API 密钥。默认1CPU、512MB、64进程，workspace 128MB tmpfs、tmp 64MB tmpfs。容器最多存在30分钟，当前项目同时最多四个；sandbox:status/stop 只匹配本项目标签，不处理用户的其他容器。
+
+默认单条命令30秒，操作员可用 SANDBOX_COMMAND_TIMEOUT_MS 调成1–45秒；模型不能用入参扩大上限。超时/取消后清理整个容器，停止子进程，未导出的文件丢失。后端重启而容器仍在时可以重连；Docker重启、到期或清理后的临时文件不保证恢复。Workflow 的持久化记录不等于恢复 Linux 进程、内存和 tmpfs。
+
+sandboxImportFile 仅复制当前任务目录内明确选择、不超过2MB的普通文件；sandboxExportFile 按内容哈希命名导出，返回 Windows 路径/大小/SHA-256，拒绝覆盖不同内容。工作产物放入任务目录的 sandbox-artifacts，聊天产物放入 data/sandbox-exports/<sessionId>/sandbox-artifacts。工作模型之后用既有 file 验收器实际读回文件与哈希，不能只凭容器的成功返回宣告完成。
+
+整个 Windows-MCP 没有被容器隔离，原生桌面工具仍保留其权限。模型被要求把生成脚本交给 sandboxBash，沙箱不可用时不回退主机；不能把这条指令说成已强制封锁全部主机通道。Docker 容器也不是每个任务有独立内核的微虚拟机。CLI/微信保留原实验路径，本轮仅给网页/桌面聊天和工作接入。
+
+### 固定终端实验，避免把沙箱和进程管理混淆
+
+镜像内 /opt/agent-examples/long_task.py 默认120秒，每5秒输出同一 runId 的进度，成功才写 long-result.json。本版单次阻塞执行默认30秒，会返回124并清理沙箱；超时监测可能结束后续模型调用，可展开工具结果看进度及停止原因。这是当前的真实基线，不能声称已经支持长进程持续管理。
+
+interactive_task.py 先随机生成挑战，再等待 CONFIRM <挑战码>。现有 sandboxBash 没有保持交互输入通道，返回 STDIN_CLOSED 和退出码3。未来终端会话管理应能先读输出，再向同一进程输入，最终得到退出码0及同一 runId 的成功文件。具体操作提示词在 src/sandbox/README.md。
+
+进一步核对 eve 当前源码：provided/bash.ts 和 execution/sandbox/bash.ts 已实现超出前台等待后的后台提升、PID/输出目录、轮询、终止进程组；task_wait/task_cancel 与 Workflow 任务衔接。默认前台窗口约120秒；显式 timeout<=120 秒会在到期时终止。它的默认 Bash 入参为 command、timeout，没有通用 stdin 续写入口；底层 Vercel Sandbox 的 writeStdin API 支持，不等于 eve 已把它注册成模型工具。对比后台提升时可让双方运行同一脚本 --seconds 180。本轮没有把这套进程管理搬入当前助手。
+
+### 验证
+
+42项常规回归测试通过，真实 Docker 集成验证非 root、只读系统、禁网、无主机挂载/密钥继承、CPU/RAM/PID限制、会话分离、路径/符号链接拒绝、导入/计算/导出及哈希、交互EOF与超时清理。另验证 Next 生产/开发聊天流实际调用官方工具和Docker，以及 Workflow 生成素数算法、容器执行、显式导出与独立文件/哈希验收；旧任务路由、暂停/恢复、RAG、事实记忆与存储回归通过。模型请求全部使用本机模拟服务，未消耗用户付费API。
+
+参考：
+- https://github.com/vercel-labs/bash-tool
+- https://docs.docker.com/engine/security/
+- https://github.com/vercel/eve/blob/main/packages/eve/src/tools/provided/bash.ts
+- https://github.com/vercel/eve/blob/main/packages/eve/src/execution/sandbox/bash.ts

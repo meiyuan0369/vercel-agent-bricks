@@ -3,10 +3,13 @@ import { spawn, execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
 import { resolve, join, dirname, basename } from 'node:path';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {DockerCodeSandbox} from '../src/sandbox/docker.ts';
 const project = resolve(import.meta.dirname, '..');
 await mkdir(join(project, 'data'), { recursive: true });
 const fixture = await mkdtemp(join(project, 'data', 'integration-test-'));
 let requests = 0;
+const sandboxSession='sandbox-smoke-'+randomUUID();
 let receivedImage = false;
 let ragInjected = false, experimentInjected = false;
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQ1sAAAAASUVORK5CYII=';
@@ -27,7 +30,11 @@ const mock = createServer(async (req, res) => {
   const hasResult = body.messages.some(message => message.role === 'tool');
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const chunk = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
-  if (lastUser.includes('facts-write:') || lastUser.includes('facts-correct:')) {
+  if(lastUser.includes('sandbox-code-smoke')){
+    assert.ok(body.tools.some(t=>t.function.name==='sandboxBash'));
+    if(!hasResult){chunk({role:'assistant',tool_calls:[{index:0,id:'sandbox-'+requests,type:'function',function:{name:'sandboxBash',arguments:JSON.stringify({command:'python -c "print(100+23)"'})}}]});chunk({},'tool_calls');}
+    else {assert.ok(body.messages.some(m=>m.role==='tool'&&m.content.includes('123')&&m.content.includes('local-docker')));chunk({role:'assistant',content:'沙箱计算验证：123'});chunk({},'stop');}
+  } else if (lastUser.includes('facts-write:') || lastUser.includes('facts-correct:')) {
     assert.ok(body.tools.some(t=>t.function.name==='rememberFact'));
     assert.ok(body.tools.some(t=>t.function.name==='recallFacts'));
     const tools=body.messages.filter(m=>m.role==='tool');
@@ -196,9 +203,16 @@ try {
   assert.ok(factExport.includes('"record":"fact-version"') && factExport.includes('"record":"fact-event"'));
   assert.ok(factExport.includes('请长期记住：我喜欢用中文回答。'));
   console.log('PASS: real Next streaming recallFacts -> rememberFact -> reply, correction lineage, facts API access checks, JSONL evidence and active-only hybrid RAG');
+
+  const sb=await fetch(`${origin}/api/chat`,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({id:sandboxSession,model:session.model,messages:[{id:'sb-user',role:'user',parts:[{type:'text',text:'sandbox-code-smoke：在隔离环境计算100+23'}]}]})});
+  const sbStream=await sb.text();assert.equal(sb.status,200,sbStream);assert.ok(sbStream.includes('沙箱计算验证'),sbStream);
+  const sbHistory=await fetch(`${origin}/api/history`,{headers:{Origin:origin}}).then(r=>r.json()),sbSaved=sbHistory.sessions.find(s=>s.id===sandboxSession);
+  const sbLog=await fetch(`${origin}/api/runs/${sbSaved.lastRunId}`,{headers:{Origin:origin}}).then(r=>r.text());assert.ok(sbLog.includes('sandboxBash')&&sbLog.includes('local-docker'));
+  console.log('PASS: real Next chat stream -> official bash-tool -> restricted Docker Python -> SQLite tool results');
   await writeFile(join(project, 'data', 'persistence-smoke-result.json'), JSON.stringify({ passed: true, model: 'local mock', modelCalls: requests, realTool: 'getLocalTime', ragInjected, experimentInjected, events: events.map(e => e.event) }, null, 2));
   console.log('PASS: Next route + mock model + real read-only time/file tools + SQLite history/events + attachments/model hydration + JSONL export + ETag + stale request rejection + guard metadata');
 } finally {
+  await new DockerCodeSandbox('chat:'+sandboxSession).stop();
   for (const child of backends) if (child.pid && child.exitCode === null) { try { execFileSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {} }
   mock.closeAllConnections(); await new Promise(resolve => mock.close(resolve));
   if (dirname(fixture) !== join(project, 'data') || !basename(fixture).startsWith('integration-test-')) throw new Error('Unsafe cleanup');
