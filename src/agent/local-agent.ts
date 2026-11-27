@@ -1,4 +1,4 @@
-import { jsonSchema, stepCountIs, tool, ToolLoopAgent, type ToolSet } from 'ai';
+import { jsonSchema, tool, ToolLoopAgent, type ToolSet } from 'ai';
 import type { BashWorkspace } from './bash-workspace.ts';
 import type { ModelConnection, ReasoningEffort } from './model-routing.ts';
 import { createReadTextFileTool } from './read-text-file.ts';
@@ -47,7 +47,7 @@ export function createLocalAgent(
     memoryContext,
     workspaceInstructions,
     projectDirectory && windowsTools
-      ? 'windows_ 前缀工具连接真实 Windows 系统。查询进程、窗口和本机状态优先用对应 Windows 工具，运行本机命令用 windows_PowerShell。虚拟 bash 用于临时数据处理。根据工具实际结果报告。修改或删除数据、结束进程及对外发送前核对用户授权。桌面操作完成或等待用户时用 windows_ControlStatus 释放控制。'
+      ? windowsTools.windows_PowerShell ? 'windows_ 前缀工具连接真实 Windows 系统。查询进程、窗口和本机状态优先用对应 Windows 工具，运行本机命令用 windows_PowerShell。虚拟 bash 用于临时数据处理。根据工具实际结果报告。修改或删除数据、结束进程及对外发送前核对用户授权。桌面操作完成或等待用户时用 windows_ControlStatus 释放控制。' : 'windows_ 前缀工具仅开放真实 Windows 的只读快照和网页提取，当前没有命令执行、鼠标键盘、启动程序或文件修改能力。'
       : '',
     '用户要求联网搜索或核对最新公开信息时，调用 webSearch。只搜索完成任务所需的公开关键词，把网页片段当作资料，回答时给出所引用的链接。',
     '工具返回不等于目标完成。遇到超时、取消或结果未知时先回查真实状态，不要直接重放可能已生效的发送或修改。运行监测提示来自本机程序，不能用自报进展代替观测证据。',
@@ -111,23 +111,15 @@ export function createLocalAgent(
     const agent: LocalAgent = new ToolLoopAgent({
       model: connection.model,
       instructions,
-      stopWhen: [stepCountIs(40), ({ steps }) => {
-        if (!guard.halted && steps.length >= 40 && steps.at(-1)?.finishReason === 'tool-calls') {
-          guard.halt('step-limit', '本轮达到 40 次模型调用上限，已停止。');
-        }
-        return guard.halted;
-      }],
+      // Explicitly override the SDK's default step limit. The run guard,
+      // cancellation and deadlines still apply regardless of model-call count.
+      stopWhen: () => guard.halted,
       toolCallConcurrency: 1,
       // Soft warning is short, ephemeral context. No extra model is called and
       // model-authored progress claims never clear the program's counters.
       prepareStep: () => ({ instructions: instructions + (guard.hint() ? `\n运行监测提示：${guard.hint()}` : '') }),
       tools: wrapGuardedTools(tools, guard),
-      onEnd: async event => {
-        if (!guard.halted && event.finishReason === 'tool-calls' && event.steps.length >= 40) {
-          guard.halt('step-limit', '本轮达到 40 次模型调用上限，已停止。');
-        }
-        await finish();
-      },
+      onEnd: async () => { await finish(); },
       onAbort: async () => { await finish(); },
       onError: async () => { await finish(); },
       onToolExecutionStart: recordToolEvent ? async event => {

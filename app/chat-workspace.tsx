@@ -1,6 +1,8 @@
 'use client';
 
 import { FactMemoryPanel } from './fact-memory-panel.tsx';
+import { WorkTimeline, WorkProgress } from './task-center.tsx';
+import { useWorkSession,workEnded } from './work-session.ts';
 
 import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport, isToolUIPart, type FileUIPart } from 'ai';
@@ -153,8 +155,8 @@ export function ChatWorkspace({ models }: { models: ChatModelOption[] }) {
       <aside className="sidebar" aria-label="会话列表">
         <div className="brand"><span className="brand-icon" aria-hidden="true">↗</span><span>本机助手</span></div>
         <button className="new-chat" disabled={busy || saving} onClick={startChat}><span aria-hidden="true">＋</span> 新建对话</button>
-        <h2 className="sidebar-label">聊天记录</h2>
-        <nav className="threads" aria-label="聊天记录">
+        <h2 className="sidebar-label">对话</h2>
+        <nav className="threads" aria-label="对话记录">
           {history?.sessions.map(item => (
             <button
               key={item.id}
@@ -198,6 +200,13 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
     transport: chatTransport,
   });
   const [input, setInput] = useState('');
+  const [mode,setMode]=useState<'chat'|'work'>('chat');
+  const [workError,setWorkError]=useState('');
+  const work=useWorkSession(session.id);
+  const modeSelected=useRef(false);
+  const task=work.task;
+  const working=!!task&&['created','planning','running','pause_requested'].includes(task.state);
+  const latestWorkEvent=task?.events.at(-1)?.seq;
   const [files, setFiles] = useState<FileUIPart[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState('');
@@ -206,14 +215,17 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
   const followOutput = useRef(true);
   const busy = status === 'submitted' || status === 'streaming';
   const remoteRunning = session.running && !busy;
-  const disabled = busy || remoteRunning || saving || uploading;
-  const model = models.find(model => model.id === session.model);
+  const disabled = busy || remoteRunning || saving || uploading || work.sending;
+  const selectedModelId=mode==='work'&&task&&!workEnded(task.state)?task.model:session.model;
+  const model = models.find(model => model.id === selectedModelId);
   const efforts = model?.efforts ?? [];
-  const effort = efforts.find(value => value === session.effort);
+  const effort = efforts.find(value => value === (mode==='work'&&task&&!workEnded(task.state)?task.effort:session.effort));
+  const canContinueWork=mode==='work'&&!!task&&!working&&!input.trim()&&['paused','blocked','awaiting_confirmation','failed'].includes(task.state);
 
   useEffect(() => {
-    onBusyChange(busy);
-  }, [busy, onBusyChange]);
+    onBusyChange(busy||work.sending);
+  }, [busy, work.sending, onBusyChange]);
+  useEffect(()=>{if(work.loaded&&work.tasks.length&&!modeSelected.current)setMode('work');},[work.loaded,work.tasks.length]);
 
   useEffect(() => {
     if (!busy && appliedRevision.current !== session.revision) {
@@ -225,10 +237,17 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
   useEffect(() => {
     const area = scrollArea.current;
     if (area && followOutput.current) area.scrollTop = area.scrollHeight;
-  }, [messages, busy]);
+  }, [messages, busy, mode, latestWorkEvent, task?.state]);
 
   function send(text: string) {
     if ((!text.trim() && !files.length) || disabled || !model) return;
+    if(mode==='work'){
+      if(files.length){setWorkError('工作任务请写明本机文件路径；附件仍可在聊天中使用。');return;}
+      if(task&&!task.canControl)return;
+      setWorkError('');followOutput.current=true;
+      void work.send(text.trim(),model.id,effort).then(ok=>{if(ok)setInput('');});
+      return;
+    }
     followOutput.current = true;
     void sendMessage({ text: text.trim(), files }, { body: { model: model.id, effort, textHistoryThrough: session.textHistoryThrough } });
     setInput('');
@@ -255,6 +274,11 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
     event.preventDefault();
     send(input);
   }
+  function continueWork(){
+    if(!task||!model||disabled)return;
+    const text=task.state==='awaiting_confirmation'?'确认并继续':task.state==='failed'||task.stopReason==='model-error'?'重试当前任务':'继续执行当前任务';
+    followOutput.current=true;void work.send(text,model.id,effort);
+  }
 
   return (
     <section className="chat-panel" aria-label="当前对话">
@@ -272,7 +296,7 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
           followOutput.current = area.scrollHeight - area.scrollTop - area.clientHeight < 80;
         }}
       >
-        {!messages.length ? (
+        {mode==='work'? <WorkTimeline tasks={work.tasks} error={work.error||workError} onRetry={old=>{followOutput.current=true;void work.send('重试当前任务',model?.id??old.model,model?effort:old.effort,old.id);}}/> : !messages.length ? (
           <div className="empty-chat">
             <span className="empty-mark" aria-hidden="true">✦</span>
             <h1>想做点什么？</h1>
@@ -289,6 +313,7 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
       </div>
 
       <div className="composer-region">
+        {mode==='work'&&<WorkProgress task={task} onCancel={()=>void work.control('cancel')} disabled={work.sending}/>}
         {storageError && <p className="chat-notice" role="status">{storageError}</p>}
         {remoteRunning && <p className="activity-label" role="status">此会话正在另一个窗口执行，记录会自动同步。请在发起任务的窗口停止任务。</p>}
         {uploadError && <p className="chat-notice" role="alert">{uploadError}</p>}
@@ -298,7 +323,7 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
           {!!files.length && <div className="pending-files">{files.map((file, index) => <button type="button" key={`${file.url}-${index}`} onClick={() => setFiles(items => items.filter((_, i) => i !== index))}>{file.filename || '附件'} ×</button>)}</div>}
           <textarea
             aria-label="消息"
-            placeholder="输入消息"
+            placeholder={mode==='work'?(task?'补充要求，或告诉助手修复情况后继续…':'描述你想完成的任务…'):'输入消息'}
             value={input}
             onChange={event => setInput(event.target.value)}
             onKeyDown={event => {
@@ -309,31 +334,35 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
             }}
           />
           <div className="composer-actions">
-            <label className="attachment-picker">{uploading ? '上传中…' : '＋ 附件'}<input aria-label="上传附件" type="file" multiple disabled={disabled} onChange={event => { void upload(event.target.files); event.target.value = ''; }} /></label>
+            <label className="attachment-picker" title={mode==='work'?'工作模式可直接输入本机文件路径':undefined}>{mode==='work'?'本机文件':uploading ? '上传中…' : '＋ 附件'}<input aria-label="上传附件" type="file" multiple disabled={disabled||mode==='work'} onChange={event => { void upload(event.target.files); event.target.value = ''; }} /></label>
             <div className="composer-controls">
+              <div className="agent-mode" role="group" aria-label="助手模式"><button type="button" aria-pressed={mode==='chat'} disabled={busy||work.sending} onClick={()=>{modeSelected.current=true;setMode('chat');}}>聊天</button><button type="button" aria-pressed={mode==='work'} disabled={busy||work.sending} onClick={()=>{modeSelected.current=true;setMode('work');}}>工作</button></div>
               <select
                 className="model-select"
                 aria-label="对话模型"
                 title="切换后，下一条请求会把已有对话文本发给选中的模型"
-                value={session.model}
-                disabled={disabled || !models.length}
+                value={selectedModelId}
+                disabled={disabled || !models.length || mode==='work'&&!!task&&!workEnded(task.state)}
                 onChange={event => changeModel(event.target.value)}
               >
-                {!model && <option value={session.model}>选择模型</option>}
+                {!model && <option value={selectedModelId}>选择模型</option>}
                 {models.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
               </select>
               <select
                 aria-label="推理强度"
                 title={efforts.length ? '选择下一轮的推理强度' : '此模型线路没有配置可调的推理强度'}
                 value={effort ?? ''}
-                disabled={disabled || !efforts.length}
+                disabled={disabled || !efforts.length || mode==='work'&&!!task&&!workEnded(task.state)}
                 onChange={event => changeEffort(efforts.find(value => value === event.target.value))}
               >
                 <option value="">{efforts.length ? '默认强度' : '强度不可调'}</option>
                 {efforts.map(value => <option key={value} value={value}>强度 · {value}</option>)}
               </select>
               {busy ? <button type="button" className="send" onClick={() => void stop()}>停止</button> :
-                <button type="submit" className="send" disabled={!model || disabled || (!input.trim() && !files.length)}>发送 <span aria-hidden="true">↑</span></button>}
+                mode==='work'&&working&&!input.trim()?<button type="button" className="send work-pause" aria-label="暂停任务" disabled={disabled||task?.state==='pause_requested'||!task?.canControl} onClick={()=>void work.control('pause')}>{task?.state==='pause_requested'?'正在暂停':'■ 暂停'}</button>:
+                canContinueWork?<button type="button" className="send" disabled={disabled||!model||!task?.canControl||(!task?.waitingToken&&task?.state!=='failed')} onClick={continueWork}>{task?.state==='awaiting_confirmation'?'确认并继续':task?.state==='failed'||task?.stopReason==='model-error'?'重试':'继续'}</button>:
+                <button type="submit" className="send" disabled={!model || disabled || (!input.trim() && !files.length)||mode==='work'&&!!task&&!task.canControl}>{work.sending?'发送中…':'发送'} <span aria-hidden="true">↑</span></button>}
+              {mode==='work'&&working&&!!input.trim()&&<button type="button" className="task-secondary work-pause" aria-label="暂停任务" disabled={disabled||task?.state==='pause_requested'||!task?.canControl} onClick={()=>void work.control('pause')}>■</button>}
             </div>
           </div>
         </form>

@@ -9,3 +9,6 @@ next-env.d.ts
 data/
 dist-desktop/
 desktop/workspace.local.json
+.workflow-data/
+app/.well-known/workflow/
+/.swc

@@ -17,18 +17,20 @@
     "typecheck:ui": "tsc --project tsconfig.ui.json"
   },
   "dependencies": {
-    "@ai-sdk/gateway": "4.0.150",
-    "@ai-sdk/mcp": "2.0.101",
-    "@ai-sdk/openai": "4.0.121",
-    "@ai-sdk/openai-compatible": "3.0.93",
-    "@ai-sdk/react": "4.0.181",
+    "@ai-sdk/gateway": "4.0.156",
+    "@ai-sdk/mcp": "2.0.106",
+    "@ai-sdk/openai": "4.0.125",
+    "@ai-sdk/openai-compatible": "3.0.96",
+    "@ai-sdk/provider-utils": "5.0.85",
+    "@ai-sdk/react": "4.0.188",
+    "@ai-sdk/workflow": "2.0.115",
     "@chat-adapter/state-memory": "4.45.0",
     "@huggingface/transformers": "4.3.2",
     "@streamdown/cjk": "1.0.5",
     "@streamdown/code": "2.0.1",
     "@streamdown/math": "1.0.4",
     "@streamdown/mermaid": "1.0.4",
-    "ai": "7.0.177",
+    "ai": "7.0.183",
     "bash-tool": "1.3.19",
     "better-sqlite3": "13.2.0",
     "chat": "4.45.0",
@@ -47,7 +49,9 @@
     "sqlite-vec": "0.1.9",
     "streamdown": "2.8.0",
     "tailwind-merge": "3.7.1",
-    "undici": "8.13.1"
+    "undici": "8.13.1",
+    "workflow": "5.8.0",
+    "zod": "4.1.13"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "4.3.5",

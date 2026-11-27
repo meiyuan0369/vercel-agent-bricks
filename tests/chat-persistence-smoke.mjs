@@ -40,7 +40,7 @@ const mock = createServer(async (req, res) => {
       chunk({role:'assistant',tool_calls:[{index:0,id:`fact-${requests}`,type:'function',function:{name,arguments:JSON.stringify(args)}}]});chunk({},'tool_calls');
     }
   } else if (loop) {
-    chunk({ role: 'assistant', tool_calls: [{ index: 0, id: `fail-${requests}`, type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command: 'false' }) } }] });
+    chunk({ role: 'assistant', tool_calls: [{ index: 0, id: `fail-${requests}`, type: 'function', function: { name: 'readTextFile', arguments: JSON.stringify({ filePath: '__missing_read_only_test__.txt' }) } }] });
     chunk({}, 'tool_calls');
   } else if (sync) { chunk({ role: 'assistant', content: '跨端同步回复' }); chunk({}, 'stop');
   } else if (!hasResult) {
@@ -197,7 +197,7 @@ try {
   assert.ok(factExport.includes('请长期记住：我喜欢用中文回答。'));
   console.log('PASS: real Next streaming recallFacts -> rememberFact -> reply, correction lineage, facts API access checks, JSONL evidence and active-only hybrid RAG');
   await writeFile(join(project, 'data', 'persistence-smoke-result.json'), JSON.stringify({ passed: true, model: 'local mock', modelCalls: requests, realTool: 'getLocalTime', ragInjected, experimentInjected, events: events.map(e => e.event) }, null, 2));
-  console.log('PASS: Next route + mock model + real time/Bash tools + SQLite history/events + attachments/model hydration + JSONL export + ETag + stale request rejection + guard metadata');
+  console.log('PASS: Next route + mock model + real read-only time/file tools + SQLite history/events + attachments/model hydration + JSONL export + ETag + stale request rejection + guard metadata');
 } finally {
   for (const child of backends) if (child.pid && child.exitCode === null) { try { execFileSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {} }
   mock.closeAllConnections(); await new Promise(resolve => mock.close(resolve));

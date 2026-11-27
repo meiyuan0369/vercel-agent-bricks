@@ -1,9 +1,8 @@
 import { Agent, fetch as undiciFetch, ProxyAgent } from 'undici';
 
-const directAgent = new Agent();
+let directAgent: Agent | undefined;
 const proxyAgents = new Map<string, ProxyAgent>();
-
-// The provider adapters use the standard fetch interface for URL-based requests.
+// Use the fetch implementation and dispatcher from the same Undici version.
 const fetchWithDispatcher = undiciFetch as unknown as (
   input: Parameters<typeof fetch>[0],
   init: RequestInit & { dispatcher: Agent | ProxyAgent },
@@ -11,11 +10,10 @@ const fetchWithDispatcher = undiciFetch as unknown as (
 
 export function fetchForProxy(proxy: string | undefined): typeof fetch {
   const url = proxy?.trim();
-  let dispatcher: Agent | ProxyAgent = directAgent;
+  let dispatcher: Agent | ProxyAgent = directAgent ??= new Agent();
   if (url) {
     dispatcher = proxyAgents.get(url) ?? new ProxyAgent(url);
     proxyAgents.set(url, dispatcher);
   }
-  // Keep fetch and its dispatcher on the same version of Undici.
   return (input, init) => fetchWithDispatcher(input, { ...init, dispatcher });
 }

@@ -39,7 +39,7 @@ async function start() {
   log.write(`\n${new Date().toISOString()} desktop start (${production ? 'production' : 'development'})\n`);
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
-  const environment = { ...process.env, NEXT_TELEMETRY_DISABLED: '1', DESKTOP_RUNTIME: '1' };
+  const environment = { ...process.env, NEXT_TELEMETRY_DISABLED: '1', DESKTOP_RUNTIME: '1', WORKFLOW_LOCAL_BASE_URL: origin };
   delete environment.ELECTRON_RUN_AS_NODE;
   backend = spawn(config.node, [path.join(project, 'node_modules', 'next', 'dist', 'bin', 'next'),
     production ? 'start' : 'dev', '--hostname', '127.0.0.1', '--port', String(port)], {

@@ -90,14 +90,14 @@ async function fixture(run, handler) {
     if (!input.stream) {
       response.writeHead(200, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify({ id: 'fixture', object: 'chat.completion', created: 1, model: 'fixture', choices: [{ index: 0,
-        message: { role: 'assistant', content: null, tool_calls: tools.map((tool, index) => ({ id: `call-${requests}-${index}`, type: 'function', function: { name: tool.name, arguments: JSON.stringify(tool.arguments) } })) },
-        finish_reason: 'tool_calls' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
+        message: { role: 'assistant', content: tools.length ? null : 'done', tool_calls: tools.length ? tools.map((tool, index) => ({ id: `call-${requests}-${index}`, type: 'function', function: { name: tool.name, arguments: JSON.stringify(tool.arguments) } })) : undefined },
+        finish_reason: tools.length ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
       return;
     }
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const send = (delta, finish_reason = null) => response.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
-    send({ role: 'assistant', tool_calls: tools.map((tool, index) => ({ index, id: `call-${requests}-${index}`, type: 'function', function: { name: tool.name, arguments: JSON.stringify(tool.arguments) } })) });
-    send({}, 'tool_calls'); response.end('data: [DONE]\n\n');
+    send(tools.length ? { role: 'assistant', tool_calls: tools.map((tool, index) => ({ index, id: `call-${requests}-${index}`, type: 'function', function: { name: tool.name, arguments: JSON.stringify(tool.arguments) } })) } : { role: 'assistant', content: 'done' });
+    send({}, tools.length ? 'tool_calls' : 'stop'); response.end('data: [DONE]\n\n');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const model = createOpenAICompatible({ name: 'fixture', baseURL: `http://127.0.0.1:${server.address().port}/v1`, apiKey: 'fixture-only' }).chatModel('fixture');
@@ -169,15 +169,16 @@ test('user cancellation reaches the tool and stops following calls', async () =>
   });
 });
 
-test('the 40-step ceiling is still enforced and reports its reason', async () => {
+test('generate can exceed 40 model calls and finish naturally with new evidence', async () => {
   await fixture(async (connection, count) => {
     let reads = 0; const controls = [];
     const agent = createLocalAgent(connection, resolve('.'), undefined, undefined, {
       readFile: commandTool(async () => ({ content: `new evidence ${++reads}` })),
     }, undefined, async (event, details) => { if (event === 'guard-update') controls.push(details.control); });
-    await agent.generate({ prompt: 'steps' });
-    assert.equal(count(), 40); assert.equal(controls.at(-1).reason, 'step-limit');
-  }, () => [{ name: 'readFile', arguments: { command: 'next' } }]);
+    const result = await agent.generate({ prompt: 'steps' });
+    assert.equal(count(), 46); assert.equal(reads, 45); assert.equal(result.text, 'done');
+    assert.ok(controls.every(c => c.reason !== 'step-limit'));
+  }, n => n <= 45 ? [{ name: 'readFile', arguments: { command: 'next' } }] : []);
 });
 
 test('failing observers cannot bypass the execution guard', async () => {
@@ -189,7 +190,7 @@ test('failing observers cannot bypass the execution guard', async () => {
   });
 });
 
-test('UI finish metadata includes the step limit before the stream finishes', async () => {
+test('UI streaming can exceed 40 model calls without a step-limit warning', async () => {
   await fixture(async (connection, count) => {
     let reads = 0; let control;
     const agent = createLocalAgent(connection, resolve('.'), undefined, undefined, {
@@ -200,8 +201,9 @@ test('UI finish metadata includes the step limit before the stream finishes', as
       messageMetadata: ({ part }) => part.type === 'finish' ? { control } : undefined,
     });
     const text = await response.text();
-    assert.equal(count(), 40); assert.ok(text.includes('step-limit'), text);
-  }, () => [{ name: 'readFile', arguments: { command: 'next' } }]);
+    assert.equal(count(), 46); assert.equal(reads, 45); assert.ok(text.includes('done'), text);
+    assert.ok(!text.includes('step-limit'), text);
+  }, n => n <= 45 ? [{ name: 'readFile', arguments: { command: 'next' } }] : []);
 });
 
 test('an entry timeout is distinguished from a user cancellation', async () => {

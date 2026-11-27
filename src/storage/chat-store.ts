@@ -221,6 +221,14 @@ export class RolloutStore {
     for (const event of this.db.prepare('SELECT * FROM fact_events WHERE source_session_id=? OR fact_id IN (SELECT id FROM fact_versions WHERE source_session_id=?) ORDER BY seq').all(sessionId,sessionId)) {
       yield JSON.stringify({record:'fact-event',...event as object}) + '\n';
     }
+    if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_tasks'").get()){
+      for(const row of this.db.prepare('SELECT id,body_json FROM work_tasks WHERE session_id=? ORDER BY updated_at,id').all(sessionId) as {id:string;body_json:string}[]){
+        const present=(value:unknown)=>inline?this.assets.hydrate(value):displayAssets(value);
+        yield JSON.stringify({record:'work-task',task:present(JSON.parse(row.body_json))})+'\n';
+        for(const plan of this.db.prepare('SELECT version,body_json,at FROM work_plan_versions WHERE task_id=? ORDER BY version').all(row.id) as {version:number;body_json:string;at:string}[])yield JSON.stringify({record:'work-plan-version',taskId:row.id,version:plan.version,at:plan.at,plan:present(JSON.parse(plan.body_json))})+'\n';
+        for(const e of this.db.prepare('SELECT seq,event,at,body_json FROM work_events WHERE task_id=? ORDER BY seq').all(row.id) as {seq:number;event:string;at:string;body_json:string}[])yield JSON.stringify({record:'work-event',taskId:row.id,seq:e.seq,event:e.event,at:e.at,details:present(JSON.parse(e.body_json))})+'\n';
+      }
+    }
     for (const run of this.db.prepare('SELECT id FROM runs WHERE session_id=? ORDER BY started_at,rowid').all(sessionId)) yield* this.runExport((run as { id: string }).id, inline);
     for (const attachment of this.assets.forSession(sessionId)) yield JSON.stringify({ record: 'attachment', ...attachment, url: `/api/attachments/${attachment.id}` }) + '\n';
   }
