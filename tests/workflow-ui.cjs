@@ -35,5 +35,10 @@ app.whenReady().then(async()=>{
   await until("document.querySelector('.work-progress-dock > summary')?.textContent.includes('验收完成')&&document.querySelector('.work-progress-dock > summary')?.textContent.includes('3/3')");
   if(!await js("Array.from(document.querySelectorAll('.user-text')).some(e=>e.textContent.includes('extra-fixture'))"))throw Error('Follow-up message missing');
   if(await js("Array.from(document.querySelectorAll('.composer button')).some(b=>b.textContent==='确认并继续')"))throw Error('Internal replan wrongly requires another confirmation');
+  const previousTask=await js("document.querySelector('.work-progress-dock').dataset.taskId");
+  await type('新任务：在独立目录下载测试文档并生成另一份报告');await js("document.querySelector('button[type=submit]').click()");
+  await until(`document.querySelector('.work-progress-dock')?.dataset.taskId!==${JSON.stringify(previousTask)}&&document.querySelector('.work-progress-dock > summary')?.textContent.includes('验收完成')&&document.querySelector('.work-progress-dock > summary')?.textContent.includes('2/2')`);
+  if(!await js("Array.from(document.querySelectorAll('.user-text')).some(e=>e.textContent.includes('extra-fixture'))"))throw Error('Previous task history lost');
+  await window.reload();await until(`document.querySelector('.work-progress-dock')?.dataset.taskId!==${JSON.stringify(previousTask)}&&document.querySelector('.work-progress-dock > summary')?.textContent.includes('2/2')`);
   writeFileSync(process.env.WORK_UI_RESULT,JSON.stringify({passed:true,checks:['legacy failure retry targets the earlier task and appends at end of timeline','one conversation without a nested task list','initial explicit approval only','pause in composer','reload restores work mode and paused task','bottom collapsible progress always visible','follow-up through composer resumes same task','internal plan revision auto-continues','desktop and narrow viewport']}));app.exit(0);
 }).catch(error=>{writeFileSync(process.env.WORK_UI_RESULT,JSON.stringify({passed:false,error:error.message}));console.error(error);app.exit(1);});

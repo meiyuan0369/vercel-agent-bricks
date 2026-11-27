@@ -8,6 +8,10 @@ import {requiresPlanApproval} from './plan-policy.ts';
 import type {ModelMessage} from 'ai';
 
 const snapshot=(t:WorkTask)=>({id:t.id,state:t.state,workspace:t.workspace,planVersion:t.planVersion,approvedVersion:t.approvedVersion,plan:t.plan,resumeGeneration:t.resumeGeneration,observation:t.observation,error:t.error,userFeedback:t.userFeedback,requirementsVersion:t.requirementsVersion,plannedForRevision:t.plannedForRevision});
+async function wakeTaskQueue(id:string){
+  if(!workStore().list().some(t=>t.queuedBehind===id&&!terminal(t.state)))return;
+  const {wakeQueuedTasks}=await import('./workflow-runtime.ts');await wakeQueuedTasks(id);
+}
 function evaluateWorkGuard(id:string,generation:number){
   const store=workStore(),guard=new RunGuard(guardPolicyFromEnv()),events=store.events(id) as {event:string;body_json:string}[];
   // A program-verified subtask is an actual progress boundary. A model's text
@@ -23,15 +27,17 @@ function evaluateWorkGuard(id:string,generation:number){
 export async function initializeWorkStep(id:string){
   'use step';
   const store=workStore(),task=store.update(id,'agent-started',t=>{if(t.state==='created')t.state='planning';});
-  const session=store.store.history().sessions.find(s=>s.id===task.sessionId);
-  const history=session?.messages.slice(-30).map(m=>({role:m.role,content:m.parts.filter(p=>p.type==='text').map(p=>p.text).join('\n')})).filter(m=>m.content)??[];
+  // A conversation can contain unrelated tasks. Only this task's original
+  // goal and own persisted continuation are executable context; other tasks
+  // remain searchable reference material, never inherited obligations.
+  const history=[{role:'user',content:task.goal}];
   // RAG remains local; retrieval failures do not prevent task recovery.
   let memory:unknown;try{const {MemoryIndex}=await import('../storage/memory-index.ts');memory=(await new MemoryIndex(store.store).search(task.goal)).hits.filter(h=>h.eligible??h.distance<=0.45);}catch{memory=[];}
   return {task,history,memory,continuation:store.context(id),tools:await toolCatalog()};
 }
 export async function gateWorkStep(id:string){
   'use step';
-  const s=workStore(),task=s.get(id);if(task.cancelRequested||task.state==='cancelled'){await releaseDesktop();return {kind:'cancel' as const,task:s.update(id,'cancelled',t=>{t.state='cancelled';})};}
+  const s=workStore(),task=s.get(id);if(task.cancelRequested||task.state==='cancelled'){await releaseDesktop();const cancelled=s.update(id,'cancelled',t=>{t.state='cancelled';});await wakeTaskQueue(id);return {kind:'cancel' as const,task:cancelled};}
   const needsReplan=(task.requirementsVersion??0)>(task.plannedForRevision??0);
   if(task.planVersion>task.approvedVersion&&!needsReplan){
     if(requiresPlanApproval(task))return {kind:'approval' as const,task};
@@ -44,7 +50,7 @@ export async function gateWorkStep(id:string){
 export async function publishWorkWaitStep(id:string,kind:'approval'|'pause'|'repair',token:string){
   'use step';
   await releaseDesktop();
-  return workStore().update(id,'waiting-'+kind,t=>{t.state=kind==='approval'?'awaiting_confirmation':kind==='pause'?'paused':'blocked';t.waitingKind=kind;t.waitingToken=token;});
+  const waiting=workStore().update(id,'waiting-'+kind,t=>{t.state=kind==='approval'?'awaiting_confirmation':kind==='pause'?'paused':'blocked';t.waitingKind=kind;t.waitingToken=token;});await wakeTaskQueue(id);return waiting;
 }
 export async function consumeWorkControlStep(id:string,token:string){
   'use step';
@@ -138,12 +144,13 @@ export async function pauseIncompleteStep(id:string,answer:string,reason:string)
 export async function failWorkStep(id:string,message:string){
   'use step';
   await releaseDesktop();
-  return workStore().update(id,'agent-failed',t=>{if(!terminal(t.state)){t.state='failed';t.error=message.slice(0,1000);}},{message:message.slice(0,1000)});
+  const failed=workStore().update(id,'agent-failed',t=>{if(!terminal(t.state)){t.state='failed';t.error=message.slice(0,1000);}},{message:message.slice(0,1000)});await wakeTaskQueue(id);return failed;
 }
 export async function settleWorkStep(id:string){
   'use step';
   await releaseDesktop();
   const store=workStore(),task=store.get(id),session=store.store.history().sessions.find(s=>s.id===task.sessionId);if(task.state==='completed')store.store.messages(task.sessionId,session?.model??task.model,[{id:'work-'+id,role:'assistant',parts:[{type:'text',text:(task.answer??'任务验收完成')+'\n\n工作任务：'+id+'（详细计划与证据见任务中心）'}]}]);
+  await wakeTaskQueue(id);
   return {state:task.state};
 }
 export async function workModelOutputStep(name:string,output:unknown):Promise<ToolResultOutput>{

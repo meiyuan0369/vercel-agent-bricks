@@ -17,9 +17,15 @@ export class WorkStore{
     CREATE TABLE IF NOT EXISTS work_context(task_id TEXT PRIMARY KEY REFERENCES work_tasks(id),execution INTEGER NOT NULL,messages_json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS work_inbox(task_id TEXT NOT NULL REFERENCES work_tasks(id),message_id TEXT NOT NULL,text TEXT NOT NULL,at TEXT NOT NULL,PRIMARY KEY(task_id,message_id));
     CREATE TABLE IF NOT EXISTS workflow_runtime_leases(owner TEXT PRIMARY KEY,pid INTEGER NOT NULL,origin TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS work_session_focus(session_id TEXT PRIMARY KEY,task_id TEXT NOT NULL REFERENCES work_tasks(id));
+    CREATE TABLE IF NOT EXISTS work_routing_requests(session_id TEXT NOT NULL,message_id TEXT NOT NULL,body_json TEXT NOT NULL,PRIMARY KEY(session_id,message_id));
   `);}
   get(id:string):WorkTask{const row=this.store.db.prepare('SELECT body_json FROM work_tasks WHERE id=?').get(id) as {body_json:string}|undefined;if(!row)throw Error('任务不存在');return JSON.parse(row.body_json);}
   list():WorkTask[]{return (this.store.db.prepare('SELECT body_json FROM work_tasks ORDER BY updated_at DESC').all() as {body_json:string}[]).map(r=>JSON.parse(r.body_json));}
+  focus(sessionId:string){return (this.store.db.prepare('SELECT task_id FROM work_session_focus WHERE session_id=?').get(sessionId) as {task_id:string}|undefined)?.task_id;}
+  select(sessionId:string,id:string){if(this.get(id).sessionId!==sessionId)throw Error('任务不属于此对话');this.store.db.prepare('INSERT INTO work_session_focus VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET task_id=excluded.task_id').run(sessionId,id);}
+  routing(sessionId:string):RoutingRequest[]{return (this.store.db.prepare('SELECT body_json FROM work_routing_requests WHERE session_id=? ORDER BY rowid').all(sessionId) as {body_json:string}[]).map(r=>JSON.parse(r.body_json));}
+  saveRouting(request:RoutingRequest){this.store.db.prepare('INSERT INTO work_routing_requests VALUES (?,?,?) ON CONFLICT(session_id,message_id) DO UPDATE SET body_json=excluded.body_json').run(request.sessionId,request.messageId,JSON.stringify(request));}
   create(input:{id:string;owner:string;sessionId:string;model:string;effort?:string;goal:string;approvalMode?:WorkTask['approvalMode']}){
     if(!/^[a-f0-9-]{36}$/.test(input.id)||!/^[\w-]{1,100}$/.test(input.sessionId))throw Error('无效任务或会话 ID');
     const existing=this.list().find(t=>t.id===input.id);if(existing){if(existing.owner!==input.owner||existing.goal!==input.goal||existing.sessionId!==input.sessionId)throw Error('任务 ID 已被使用');return existing;}
@@ -60,4 +66,5 @@ export class WorkStore{
     },details)).immediate();
   }
 }
+export type RoutingRequest={sessionId:string;messageId:string;text:string;at:string;state:'routing'|'clarify'|'done'|'error';model:string;effort?:string;targetId?:string;taskId?:string;intent?:string;source?:'explicit'|'model';reason?:string;question?:string;error?:string;resolvedBy?:string;elapsedMs?:number;usage?:unknown;goalText?:string};
 export const workStore=()=>new WorkStore(getStore());

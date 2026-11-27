@@ -225,7 +225,7 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
   useEffect(() => {
     onBusyChange(busy||work.sending);
   }, [busy, work.sending, onBusyChange]);
-  useEffect(()=>{if(work.loaded&&work.tasks.length&&!modeSelected.current)setMode('work');},[work.loaded,work.tasks.length]);
+  useEffect(()=>{if(work.loaded&&(work.tasks.length||work.routing.length)&&!modeSelected.current)setMode('work');},[work.loaded,work.tasks.length,work.routing.length]);
 
   useEffect(() => {
     if (!busy && appliedRevision.current !== session.revision) {
@@ -296,7 +296,7 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
           followOutput.current = area.scrollHeight - area.scrollTop - area.clientHeight < 80;
         }}
       >
-        {mode==='work'? <WorkTimeline tasks={work.tasks} error={work.error||workError} onRetry={old=>{followOutput.current=true;void work.send('重试当前任务',model?.id??old.model,model?effort:old.effort,old.id);}}/> : !messages.length ? (
+        {mode==='work'? <WorkTimeline tasks={work.tasks} routing={work.routing} error={work.error||workError} onRetry={old=>{followOutput.current=true;void work.send('重试当前任务',model?.id??old.model,model?effort:old.effort,old.id);}}/> : !messages.length ? (
           <div className="empty-chat">
             <span className="empty-mark" aria-hidden="true">✦</span>
             <h1>想做点什么？</h1>
@@ -323,7 +323,7 @@ function ChatPanel({ session, models, storageError, changeModel, changeEffort, s
           {!!files.length && <div className="pending-files">{files.map((file, index) => <button type="button" key={`${file.url}-${index}`} onClick={() => setFiles(items => items.filter((_, i) => i !== index))}>{file.filename || '附件'} ×</button>)}</div>}
           <textarea
             aria-label="消息"
-            placeholder={mode==='work'?(task?'补充要求，或告诉助手修复情况后继续…':'描述你想完成的任务…'):'输入消息'}
+            placeholder={mode==='work'?(task?'补充、重试，或描述一个新的任务…':'描述你想完成的任务…'):'输入消息'}
             value={input}
             onChange={event => setInput(event.target.value)}
             onKeyDown={event => {

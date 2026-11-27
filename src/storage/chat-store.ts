@@ -229,6 +229,7 @@ export class RolloutStore {
         for(const e of this.db.prepare('SELECT seq,event,at,body_json FROM work_events WHERE task_id=? ORDER BY seq').all(row.id) as {seq:number;event:string;at:string;body_json:string}[])yield JSON.stringify({record:'work-event',taskId:row.id,seq:e.seq,event:e.event,at:e.at,details:present(JSON.parse(e.body_json))})+'\n';
       }
     }
+    if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_routing_requests'").get())for(const row of this.db.prepare('SELECT body_json FROM work_routing_requests WHERE session_id=? ORDER BY rowid').all(sessionId) as {body_json:string}[])yield JSON.stringify({record:'work-routing',request:JSON.parse(row.body_json)})+'\n';
     for (const run of this.db.prepare('SELECT id FROM runs WHERE session_id=? ORDER BY started_at,rowid').all(sessionId)) yield* this.runExport((run as { id: string }).id, inline);
     for (const attachment of this.assets.forSession(sessionId)) yield JSON.stringify({ record: 'attachment', ...attachment, url: `/api/attachments/${attachment.id}` }) + '\n';
   }

@@ -14,6 +14,7 @@ export type WorkState='created'|'planning'|'awaiting_confirmation'|'running'|'pa
 export type WorkTask={id:string;owner:string;sessionId:string;model:string;effort?:string;goal:string;runId?:string;state:WorkState;createdAt:string;updatedAt:string;workspace:string;planVersion:number;approvedVersion:number;plan?:{goal:string;reason:string;steps:WorkStep[]};pauseRequested:boolean;cancelRequested:boolean;waitingToken?:string;waitingKind?:'approval'|'pause'|'repair';pendingAction?:{id:string;token:string;action:'approve'|'resume'|'retry'|'cancel';deliveredAt?:string};userFeedback?:string;resumeGeneration:number;observation?:{generation:number;at:string;content:unknown;pid?:number};error?:string;answer?:string;modelCalls:number;stopReason?:string;
   execution?:number;approvalMode?:'auto'|'initial'|'manual';requirementsVersion?:number;plannedForRevision?:number;initialConfirmed?:boolean;
   attempts?:{runId:string;execution:number;state:WorkState;error?:string;answer?:string}[];
+  queuedBehind?:string;
 };
 export const terminal=(state:string)=>['completed','cancelled','failed'].includes(state);
 
