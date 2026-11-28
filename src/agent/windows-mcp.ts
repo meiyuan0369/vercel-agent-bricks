@@ -26,11 +26,17 @@ export async function connectWindowsMCP(signal?: AbortSignal) {
   });
   const takeoverListeners = new Set<() => void>();
   const onMessage = transport.onmessage;
-  transport.onmessage = message => {
+  transport.onmessage = (message) => {
     if ('method' in message && message.method === 'notifications/message') {
       const params = message.params as { logger?: string; data?: { event?: string } } | undefined;
       if (params?.logger === 'windows-mcp.control' && params.data?.event === 'USER_CONTROL') {
-        for (const listener of takeoverListeners) { try { listener(); } catch { /* Keep protocol dispatch alive. */ } }
+        for (const listener of takeoverListeners) {
+          try {
+            listener();
+          } catch {
+            /* Keep protocol dispatch alive. */
+          }
+        }
       }
     }
     onMessage?.(message);
@@ -46,9 +52,11 @@ export async function connectWindowsMCP(signal?: AbortSignal) {
     connected = false;
     signal?.removeEventListener('abort', onAbort);
     takeoverListeners.clear();
-    return closing ??= client.close();
+    return (closing ??= client.close());
   };
-  const onAbort = () => { void close().catch(() => {}); };
+  const onAbort = () => {
+    void close().catch(() => {});
+  };
   try {
     signal?.throwIfAborted();
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -56,8 +64,16 @@ export async function connectWindowsMCP(signal?: AbortSignal) {
     const tools: ToolSet = Object.fromEntries(
       Object.entries(discovered).map(([name, tool]) => [`windows_${name}`, tool]),
     );
-    return { tools, close, isConnected: () => connected,
-      onTakeover: (listener: () => void) => { takeoverListeners.add(listener); return () => { takeoverListeners.delete(listener); }; },
+    return {
+      tools,
+      close,
+      isConnected: () => connected,
+      onTakeover: (listener: () => void) => {
+        takeoverListeners.add(listener);
+        return () => {
+          takeoverListeners.delete(listener);
+        };
+      },
     };
   } catch (error) {
     await close();

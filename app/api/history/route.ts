@@ -1,4 +1,9 @@
-import { HistoryConflict, readHistory, saveHistoryMetadata, validHistory } from '../../../src/storage/chat-store.ts';
+import {
+  HistoryConflict,
+  readHistory,
+  saveHistoryMetadata,
+  validHistory,
+} from '../../../src/storage/chat-store.ts';
 import { isLocalRequest } from '../../../src/storage/local-request.ts';
 
 export const runtime = 'nodejs';
@@ -9,10 +14,14 @@ export async function GET(request: Request) {
   try {
     const history = await readHistory();
     const etag = `"${history.revision}"`;
-    if (request.headers.get('if-none-match') === etag) return new Response(null, { status: 304, headers: { ETag: etag } });
+    if (request.headers.get('if-none-match') === etag)
+      return new Response(null, { status: 304, headers: { ETag: etag } });
     return Response.json(history, { headers: { 'Cache-Control': 'no-store', ETag: etag } });
   } catch {
-    return new Response('无法读取 data/rollouts.sqlite。请检查终端日志、文件权限和旧记录格式，原文件及迁移备份会保留。', { status: 500 });
+    return new Response(
+      '无法读取 data/rollouts.sqlite。请检查终端日志、文件权限和旧记录格式，原文件及迁移备份会保留。',
+      { status: 500 },
+    );
   }
 }
 

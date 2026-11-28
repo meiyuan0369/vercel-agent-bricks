@@ -9,7 +9,10 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const { id } = await context.params;
   if (!/^[\w-]{1,100}$/.test(id)) return new Response('无效运行 ID。', { status: 400 });
   const store = getStore();
-  if (!store.db.prepare('SELECT 1 FROM runs WHERE id=?').get(id)) return new Response('运行不存在。', { status: 404 });
-  const lines = store.db.transaction(() => [...store.runExport(id, new URL(request.url).searchParams.get('inline') === '1')])();
+  if (!store.db.prepare('SELECT 1 FROM runs WHERE id=?').get(id))
+    return new Response('运行不存在。', { status: 404 });
+  const lines = store.db.transaction(() => [
+    ...store.runExport(id, new URL(request.url).searchParams.get('inline') === '1'),
+  ])();
   return jsonlResponse(lines, `${id}.jsonl`);
 }

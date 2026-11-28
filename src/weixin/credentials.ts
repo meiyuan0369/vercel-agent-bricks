@@ -6,31 +6,71 @@ import { loadWeixinHistory } from './history.ts';
 export const projectDirectory = resolve(import.meta.dirname, '../..');
 const weixinDirectory = resolve(projectDirectory, '.weixin');
 
-export type WeixinCredentials = { accountId: string; token: string; baseUrl: string; ownerId: string };
+export type WeixinCredentials = {
+  accountId: string;
+  token: string;
+  baseUrl: string;
+  ownerId: string;
+};
 type WeixinProfile = { alias: string | undefined; directory: string; storageDirectory: string };
 
-export function getWeixinProfile(args: string[], storageDirectory = weixinDirectory): WeixinProfile {
+export function getWeixinProfile(
+  args: string[],
+  storageDirectory = weixinDirectory,
+): WeixinProfile {
   const [alias] = args;
-  if (args.length > 1 || (alias !== undefined && (alias.trim() !== alias || !/^[a-z][a-z0-9-]{0,31}$/.test(alias)))) {
-    throw new Error('好友别名须以小写字母开头，最多 32 个字符，仅使用小写字母、数字和短横线，例如 friend-1。');
+  if (
+    args.length > 1 ||
+    (alias !== undefined && (alias.trim() !== alias || !/^[a-z][a-z0-9-]{0,31}$/.test(alias)))
+  ) {
+    throw new Error(
+      '好友别名须以小写字母开头，最多 32 个字符，仅使用小写字母、数字和短横线，例如 friend-1。',
+    );
   }
-  const directory = alias ? resolve(storageDirectory, 'accounts', `account-${alias}`) : storageDirectory;
+  const directory = alias
+    ? resolve(storageDirectory, 'accounts', `account-${alias}`)
+    : storageDirectory;
   return { alias, directory, storageDirectory };
 }
 
 export function isWeixinEndpoint(url: URL | null): url is URL {
-  return url !== null && url.protocol === 'https:' && url.hostname.endsWith('.weixin.qq.com') &&
-    !url.port && !url.username && !url.password;
+  return (
+    url !== null &&
+    url.protocol === 'https:' &&
+    url.hostname.endsWith('.weixin.qq.com') &&
+    !url.port &&
+    !url.username &&
+    !url.password
+  );
 }
 
 export function validateCredentials(value: unknown): WeixinCredentials {
-  if (!value || typeof value !== 'object' || !('accountId' in value) || !('token' in value) ||
-      !('baseUrl' in value) || !('ownerId' in value) || typeof value.accountId !== 'string' || !value.accountId.trim() ||
-      typeof value.token !== 'string' || !value.token.trim() || typeof value.baseUrl !== 'string' ||
-      typeof value.ownerId !== 'string' || !value.ownerId.trim() || !isWeixinEndpoint(URL.parse(value.baseUrl))) {
-    throw new Error('微信凭据无效，或扫码结果缺少绑定账号的用户 ID。请重新运行 npm run weixin:login。');
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !('accountId' in value) ||
+    !('token' in value) ||
+    !('baseUrl' in value) ||
+    !('ownerId' in value) ||
+    typeof value.accountId !== 'string' ||
+    !value.accountId.trim() ||
+    typeof value.token !== 'string' ||
+    !value.token.trim() ||
+    typeof value.baseUrl !== 'string' ||
+    typeof value.ownerId !== 'string' ||
+    !value.ownerId.trim() ||
+    !isWeixinEndpoint(URL.parse(value.baseUrl))
+  ) {
+    throw new Error(
+      '微信凭据无效，或扫码结果缺少绑定账号的用户 ID。请重新运行 npm run weixin:login。',
+    );
   }
-  return { accountId: value.accountId, token: value.token, baseUrl: value.baseUrl, ownerId: value.ownerId };
+  return {
+    accountId: value.accountId,
+    token: value.token,
+    baseUrl: value.baseUrl,
+    ownerId: value.ownerId,
+  };
 }
 
 function isFileError(error: unknown, code: string): boolean {
@@ -68,8 +108,12 @@ async function accountDirectories(storageDirectory: string): Promise<string[]> {
   const guestDirectory = resolve(storageDirectory, 'accounts');
   try {
     const entries = await readdir(guestDirectory, { withFileTypes: true });
-    return [storageDirectory, ...entries.filter(entry => entry.isDirectory() && entry.name.startsWith('account-'))
-      .map(entry => resolve(guestDirectory, entry.name))];
+    return [
+      storageDirectory,
+      ...entries
+        .filter((entry) => entry.isDirectory() && entry.name.startsWith('account-'))
+        .map((entry) => resolve(guestDirectory, entry.name)),
+    ];
   } catch (error) {
     if (isFileError(error, 'ENOENT')) return [storageDirectory];
     throw error;
@@ -88,7 +132,10 @@ async function acquireCredentialsLock(path: string) {
   throw new Error(`微信凭据正在被另一个扫码进程写入。若所有扫码进程都已关闭，请检查 ${path}。`);
 }
 
-export async function saveCredentials(profile: WeixinProfile, credentials: WeixinCredentials): Promise<void> {
+export async function saveCredentials(
+  profile: WeixinProfile,
+  credentials: WeixinCredentials,
+): Promise<void> {
   await mkdir(profile.directory, { recursive: true });
   const lockPath = resolve(profile.storageDirectory, 'credentials.lock');
   const lock = await acquireCredentialsLock(lockPath);
@@ -104,8 +151,13 @@ export async function saveCredentials(profile: WeixinProfile, credentials: Weixi
     for (const directory of await accountDirectories(profile.storageDirectory)) {
       if (directory === profile.directory) continue;
       const other = await readCredentials(directory);
-      if (other && (other.ownerId === credentials.ownerId || other.accountId === credentials.accountId)) {
-        throw new Error('这个微信账号已经绑定了本项目的另一个入口。请使用原入口，或改用另一个微信扫码。');
+      if (
+        other &&
+        (other.ownerId === credentials.ownerId || other.accountId === credentials.accountId)
+      ) {
+        throw new Error(
+          '这个微信账号已经绑定了本项目的另一个入口。请使用原入口，或改用另一个微信扫码。',
+        );
       }
     }
 

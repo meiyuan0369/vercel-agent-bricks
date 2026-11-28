@@ -10,7 +10,10 @@ export async function GET(request: Request) {
   const id = url.searchParams.get('sessionId') ?? '';
   if (!/^[\w-]{1,100}$/.test(id)) return new Response('无效会话 ID。', { status: 400 });
   const store = getStore();
-  if (!store.db.prepare('SELECT 1 FROM sessions WHERE id=?').get(id)) return new Response('会话不存在。', { status: 404 });
-  const lines = store.db.transaction(() => [...store.sessionExport(id, url.searchParams.get('inline') === '1')])();
+  if (!store.db.prepare('SELECT 1 FROM sessions WHERE id=?').get(id))
+    return new Response('会话不存在。', { status: 404 });
+  const lines = store.db.transaction(() => [
+    ...store.sessionExport(id, url.searchParams.get('inline') === '1'),
+  ])();
   return jsonlResponse(lines, `${id}.jsonl`);
 }

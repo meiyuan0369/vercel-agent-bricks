@@ -6,7 +6,7 @@
 
 - 日常双击 `dist-desktop/release/win-unpacked/LocalAgent.exe`。该目录内的 resources、DLL 等文件必须保留，exe 不能单独搬走。
 - 开发启动 `npm run desktop`。已有 `.next-desktop/BUILD_ID` 时使用生产构建，否则启动开发服务器。强制开发模式可在 PowerShell 设置 `$env:DESKTOP_DEV='1'` 后运行，结束后用 `Remove-Item Env:DESKTOP_DEV` 恢复。
-- 修改网页或后台后运行 `npm run desktop:pack`，完成独立生产构建并重新打包。构建前先退出桌面助手。
+- 修改网页或后台后运行 `npm run desktop:build` 更新共享后台；需要更新 Electron 壳时再用 `npm run desktop:pack` 重新打包。构建前先退出桌面助手。
 - 不需要另开 `npm run ui` 或 `npm run chat`。网页入口仍可独立使用。
 - 关闭窗口会隐藏到托盘，当前任务可以继续。双击托盘图标恢复窗口。菜单或托盘里的“退出并停止后台”才会结束该桌面实例启动的后台进程树。
 
@@ -19,7 +19,7 @@
 - `data/rollouts.sqlite` 保存网页和桌面的会话、消息、模型设置、运行、工具调用、事件和停止原因。两个后台共享数据库，空闲时每两秒同步，窗口激活时也检查更新；同一会话并发任务和过时提交会被拒绝。
 - `data/attachments/` 保存截图和附件原文件，SQLite 保存内容哈希与引用。上传每个附件最多 25 MB；模型是否能理解文件取决于所用模型线路。
 - 界面可展开工具输入输出和截图，右上角导出完整会话 JSONL，每轮执行过程也可单独导出。JSONL 从数据库生成，不再持续写入旧 `data/runs`。
-- 底部“聊天／工作”切换产品模式：聊天用 ToolLoopAgent + RAG + 只读查询；工作用官方 WorkflowAgent，模型先生成目标、依赖、允许工具和验收条件，默认自动推进内部修订；用户明确要求时首次确认。同一对话持续推进同一个任务，后续要求和失败重试直接发送；进度固定在输入框上方。任务在 data/rollouts.sqlite，文件在 data/workspaces/<任务ID>，执行引擎在 data/workflow/desktop/world.db。暂停后从托盘退出并重启同一入口可以继续；详见学习日志第 30 节。
+- 底部“聊天／工作”切换产品模式：聊天用 ToolLoopAgent + RAG + 只读查询；工作用官方 WorkflowAgent，模型先生成目标、依赖、允许工具和验收条件，默认自动推进内部修订；用户明确要求时首次确认。同一对话可由意图路由区分多个独立任务，后续要求和失败重试直接发送；进度固定在输入框上方。任务在 data/rollouts.sqlite，文件在 data/workspaces/<任务ID>，执行引擎在 data/workflow/desktop/world.db。暂停后从托盘退出并重启同一入口可以继续；详见根 README 和学习日志第 32 节。
 - `data/desktop.log` 保存桌面后台启动和错误输出。菜单可直接打开 data 目录。
 - Electron 的浏览器配置与缓存位于 `%APPDATA%/LocalAgentDesktop`，它与上述业务数据分开。
 
@@ -35,7 +35,7 @@ SQLite 使用事务、WAL 和锁等待。流事件逐条保存，累计消息约
 
 `node --test tests/storage.test.mjs` 验证 SQLite 迁移、事务、跨进程写入、附件去重/还原及损坏保护。`node tests/chat-persistence-smoke.mjs` 使用两个隔离后台、本机模拟模型和真实只读时间/文本工具验证聊天路由、附件、导出与来源校验，不消耗模型额度。设置 `SMOKE_DEV=1` 可验证开发模式。测试会发现 Windows-MCP 工具，不执行鼠标键盘操作。
 
-`$env:DESKTOP_SMOKE='1'; npm run desktop` 运行桌面自检后自动退出，随后用 `Remove-Item Env:DESKTOP_SMOKE` 恢复正常使用。
+桌面自检已从正式入口移除。界面验证使用 tests 下独立 Electron 驱动，见 tests/README.md。
 
 ## 运行监测
 

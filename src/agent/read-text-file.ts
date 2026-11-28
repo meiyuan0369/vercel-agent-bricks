@@ -12,8 +12,13 @@ function checkedRelativePath(projectRoot: string, absolutePath: string): string 
 
   const protectedPath = path.split(sep).some((part) => {
     const name = part.toLowerCase().replace(/[ .]+$/, '');
-    return name === '.git' || name === '.weixin' || name === '.env' || name.startsWith('.env.') ||
-      (process.platform === 'win32' && name.includes(':'));
+    return (
+      name === '.git' ||
+      name === '.weixin' ||
+      name === '.env' ||
+      name.startsWith('.env.') ||
+      (process.platform === 'win32' && name.includes(':'))
+    );
   });
   if (protectedPath) {
     throw new Error('此路径不在文本读取范围内。');
@@ -24,23 +29,33 @@ function checkedRelativePath(projectRoot: string, absolutePath: string): string 
 
 export function createReadTextFileTool(projectDirectory: string) {
   return tool({
-    description: '读取本机当前项目内的 UTF-8 文本文件。支持相对于项目目录的路径和指向项目内文件的绝对路径。',
-    inputSchema: jsonSchema<{ filePath: string }>({
-      type: 'object',
-      properties: { filePath: { type: 'string', description: '要读取的单个文件路径' } },
-      required: ['filePath'],
-      additionalProperties: false,
-    }, {
-      validate(value) {
-        if (typeof value !== 'object' || value === null || !('filePath' in value) ||
-            typeof value.filePath !== 'string' || !value.filePath.trim() ||
-            value.filePath.includes('\0') || Object.keys(value).length !== 1) {
-          return { success: false, error: new Error('请输入一个有效的文件路径 filePath。') };
-        }
-
-        return { success: true, value: { filePath: value.filePath } };
+    description:
+      '读取本机当前项目内的 UTF-8 文本文件。支持相对于项目目录的路径和指向项目内文件的绝对路径。',
+    inputSchema: jsonSchema<{ filePath: string }>(
+      {
+        type: 'object',
+        properties: { filePath: { type: 'string', description: '要读取的单个文件路径' } },
+        required: ['filePath'],
+        additionalProperties: false,
       },
-    }),
+      {
+        validate(value) {
+          if (
+            typeof value !== 'object' ||
+            value === null ||
+            !('filePath' in value) ||
+            typeof value.filePath !== 'string' ||
+            !value.filePath.trim() ||
+            value.filePath.includes('\0') ||
+            Object.keys(value).length !== 1
+          ) {
+            return { success: false, error: new Error('请输入一个有效的文件路径 filePath。') };
+          }
+
+          return { success: true, value: { filePath: value.filePath } };
+        },
+      },
+    ),
     execute: async ({ filePath }) => {
       const projectRoot = await realpath(projectDirectory);
       const requestedPath = resolve(projectRoot, filePath);
@@ -67,7 +82,9 @@ export function createReadTextFileTool(projectDirectory: string) {
           throw new Error('文件超过 64 KiB，请选择更小的文本文件。');
         }
 
-        const content = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length));
+        const content = new TextDecoder('utf-8', { fatal: true }).decode(
+          buffer.subarray(0, length),
+        );
         if (content.includes('\0')) {
           throw new Error('文件包含二进制数据，请选择 UTF-8 文本文件。');
         }

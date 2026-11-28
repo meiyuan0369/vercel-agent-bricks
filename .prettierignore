@@ -1,0 +1,15 @@
+node_modules/
+.next*/
+.git/
+.weixin/
+.swc/
+data/
+dist-desktop/
+app/.well-known/
+next-env.d.ts
+desktop/workspace.local.json
+package-lock.json
+学习agent日志.md
+components/ai-elements/
+components/ui/
+.env*

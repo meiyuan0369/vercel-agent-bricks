@@ -6,8 +6,7 @@ FROM python:3.14-slim-bookworm
 COPY --from=node_runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=node_runtime /usr/lib/*-linux-gnu/libstdc++.so.6* /usr/local/lib/
 COPY --from=node_runtime /usr/lib/*-linux-gnu/libgcc_s.so.1 /usr/local/lib/
-RUN ldconfig && python --version && node --version && mkdir -p /workspace /opt/agent-examples
-COPY long_task.py interactive_task.py /opt/agent-examples/
+RUN ldconfig && python --version && node --version && mkdir -p /workspace
 ENV HOME=/tmp PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /workspace
 USER 10001:10001

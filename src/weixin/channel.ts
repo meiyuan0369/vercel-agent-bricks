@@ -4,7 +4,11 @@ import { WeixinAdapter } from 'chat-adapter-weixin';
 import type { WeixinCredentials } from './credentials.ts';
 import { weixinFetch } from './transport.ts';
 
-export function createWeixinChannel(credentials: WeixinCredentials, answer: (text: string) => Promise<string>, fetchFn = weixinFetch) {
+export function createWeixinChannel(
+  credentials: WeixinCredentials,
+  answer: (text: string) => Promise<string>,
+  fetchFn = weixinFetch,
+) {
   const adapter = new WeixinAdapter({
     accountId: credentials.accountId,
     token: credentials.token,

@@ -11,29 +11,81 @@ export function createFactTools(store: RolloutStore, source: FactSource) {
   const memory = new FactMemory(store);
   return {
     recallFacts: tool({
-      description: '读取本机用户事实的当前版本或完整版本链。写入前先读取，避免同义属性重复与并发覆盖。null 表示不限属性/范围。',
-      inputSchema: jsonSchema<{namespace:'profile'|'test';key:string|null;scope:string|null;includeHistory:boolean}>({
-        type:'object',properties:{namespace:{type:'string',enum:['profile','test']},key:{type:['string','null']},scope:{type:['string','null']},includeHistory:{type:'boolean'}},
-        required:['namespace','key','scope','includeHistory'],additionalProperties:false,
+      description:
+        '读取本机用户事实的当前版本或完整版本链。写入前先读取，避免同义属性重复与并发覆盖。null 表示不限属性/范围。',
+      inputSchema: jsonSchema<{
+        namespace: 'profile' | 'test';
+        key: string | null;
+        scope: string | null;
+        includeHistory: boolean;
+      }>({
+        type: 'object',
+        properties: {
+          namespace: { type: 'string', enum: ['profile', 'test'] },
+          key: { type: ['string', 'null'] },
+          scope: { type: ['string', 'null'] },
+          includeHistory: { type: 'boolean' },
+        },
+        required: ['namespace', 'key', 'scope', 'includeHistory'],
+        additionalProperties: false,
       }),
-      execute: async options => {
-        const all = memory.list({...options,includeHistory:true});
-        const keys = new Map<string,{key:string;scope:string;version:number}>();
-        all.forEach(row => { const key=JSON.stringify([row.fact_key,row.scope]); if(!keys.has(key)) keys.set(key,{key:row.fact_key,scope:row.scope,version:row.version}); });
-        const visible = options.includeHistory ? all : all.filter(row => row.status==='active' || row.status==='pending');
-        return {latestVersions:[...keys.values()].slice(0,60),facts:visible.slice(0,60),truncated:visible.length>60 || keys.size>60,note:'值的版本与原始依据均保留；失效/更正状态不等于删除历史。'};
+      execute: async (options) => {
+        const all = memory.list({ ...options, includeHistory: true });
+        const keys = new Map<string, { key: string; scope: string; version: number }>();
+        all.forEach((row) => {
+          const key = JSON.stringify([row.fact_key, row.scope]);
+          if (!keys.has(key))
+            keys.set(key, { key: row.fact_key, scope: row.scope, version: row.version });
+        });
+        const visible = options.includeHistory
+          ? all
+          : all.filter((row) => row.status === 'active' || row.status === 'pending');
+        return {
+          latestVersions: [...keys.values()].slice(0, 60),
+          facts: visible.slice(0, 60),
+          truncated: visible.length > 60 || keys.size > 60,
+          note: '值的版本与原始依据均保留；失效/更正状态不等于删除历史。',
+        };
       },
     }),
     rememberFact: tool({
-      description: '依据当前用户原文，追加个人事实/偏好版本、更正、撤回或使其失效。必须使用 recallFacts 取得最新版本；不编辑聊天原文。',
-      inputSchema: jsonSchema<FactInput>({type:'object',properties:{
-        operation:{type:'string',enum:['assert','change','correct','retract','expire']},namespace:{type:'string',enum:['profile','test']},
-        key:{type:'string',maxLength:100},scope:{type:'string',maxLength:100},value:{type:['string','null'],maxLength:600},
-        expectedVersion:{type:['integer','null']},evidence:{type:'string',maxLength:2000},reason:{type:'string',maxLength:500},validUntil:{type:['string','null']},
-      },required:['operation','namespace','key','scope','value','expectedVersion','evidence','reason','validUntil'],additionalProperties:false}),
-      execute: async input => {
-        try { return memory.apply(input,source); }
-        catch(error) { return {status:'rejected',message:error instanceof Error ? error.message : '事实写入失败'}; }
+      description:
+        '依据当前用户原文，追加个人事实/偏好版本、更正、撤回或使其失效。必须使用 recallFacts 取得最新版本；不编辑聊天原文。',
+      inputSchema: jsonSchema<FactInput>({
+        type: 'object',
+        properties: {
+          operation: { type: 'string', enum: ['assert', 'change', 'correct', 'retract', 'expire'] },
+          namespace: { type: 'string', enum: ['profile', 'test'] },
+          key: { type: 'string', maxLength: 100 },
+          scope: { type: 'string', maxLength: 100 },
+          value: { type: ['string', 'null'], maxLength: 600 },
+          expectedVersion: { type: ['integer', 'null'] },
+          evidence: { type: 'string', maxLength: 2000 },
+          reason: { type: 'string', maxLength: 500 },
+          validUntil: { type: ['string', 'null'] },
+        },
+        required: [
+          'operation',
+          'namespace',
+          'key',
+          'scope',
+          'value',
+          'expectedVersion',
+          'evidence',
+          'reason',
+          'validUntil',
+        ],
+        additionalProperties: false,
+      }),
+      execute: async (input) => {
+        try {
+          return memory.apply(input, source);
+        } catch (error) {
+          return {
+            status: 'rejected',
+            message: error instanceof Error ? error.message : '事实写入失败',
+          };
+        }
       },
     }),
   };

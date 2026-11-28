@@ -1,5 +1,5 @@
-import { chatModelOptions } from './chat-models.ts';
-import { ChatWorkspace } from './chat-workspace.tsx';
+import { chatModelOptions } from '../src/agent/chat-models.ts';
+import { ChatWorkspace } from '../components/chat/workspace.tsx';
 
 export const dynamic = 'force-dynamic';
 

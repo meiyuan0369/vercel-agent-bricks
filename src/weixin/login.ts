@@ -27,7 +27,9 @@ try {
     },
   });
   await saveCredentials(profile, validateCredentials({ ...account, ownerId: account.userId }));
-  console.log(`[${label}] 微信已绑定。运行 npm run weixin${profile.alias ? ` -- ${profile.alias}` : ''} 开始监听。`);
+  console.log(
+    `[${label}] 微信已绑定。运行 npm run weixin${profile.alias ? ` -- ${profile.alias}` : ''} 开始监听。`,
+  );
 } catch (error) {
   console.error(error instanceof Error ? error.message : '微信绑定失败。');
   process.exitCode = 1;

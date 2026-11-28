@@ -1,5 +1,13 @@
-import { connectModel, isModelProfile, modelChoices, profileLabels, supportedEfforts, type ModelConnection, type ReasoningEffort } from '../src/agent/model-routing.ts';
-import { fetchForProxy } from '../src/agent/model-transport.ts';
+import {
+  connectModel,
+  isModelProfile,
+  modelChoices,
+  profileLabels,
+  supportedEfforts,
+  type ModelConnection,
+  type ReasoningEffort,
+} from './model-routing.ts';
+import { fetchForProxy } from './model-transport.ts';
 
 export type ChatModelOption = { id: string; label: string; efforts: readonly ReasoningEffort[] };
 
@@ -39,7 +47,11 @@ export function connectChatModel(id: string): ModelConnection {
     const connection = connectModel(undefined, undefined, fetchForProxy);
     if (modelOption(connection, source).id === id) return connection;
   }
-  if (source === 'profile' && isModelProfile(profile) && modelChoices[profile].includes(model.join('/'))) {
+  if (
+    source === 'profile' &&
+    isModelProfile(profile) &&
+    modelChoices[profile].includes(model.join('/'))
+  ) {
     return connectModel(profile, model.join('/'), fetchForProxy);
   }
   throw new Error('当前会话的模型不可用。');

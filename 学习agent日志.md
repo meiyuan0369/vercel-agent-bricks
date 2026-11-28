@@ -1,5 +1,10 @@
 # 学习 Agent 日志
 
+以下时间线与问题复盘保留各开发阶段；当前运行方式和源码位置以根 README、下方项目结构及最新章节为准。
+
+- 2026-11-28：梳理源码与依赖边界，拆分界面历史/共享类型、任务文件/原生调用/验收和Docker通信/策略；实验脚本移到tests，移除运行时示例文件、闲置worker与桌面自检分支。增加README架构图/阅读路线、配置模板、格式化和desktop:build，保留回归及旧数据迁移。
+
+
 - 2026-11-28：在既有 Docker 沙箱接入终端会话管理：启动/增量输出/stdin/状态/列表/终止，聊天与工作共用；同 ID 重连、启动/输入去重、独立进程期限和输出上限。原样120秒与随机挑战实验通过；未接 eve，未改官方包或代理。
 
 - 2026-11-27：用现有官方 bash-tool 接入本地 Docker 代码沙箱，准备 Python/Node 镜像；网页/桌面支持隔离执行、显式文件导入导出及工作流文件/哈希验收。验证无主机挂载/密钥继承、禁网、非 root、资源上限与超时清理；保存长任务/交互 stdin 的固定基线。eve 独立入口与终端会话管理仍只调研，未安装。
@@ -44,214 +49,179 @@
 
 # 项目结构
 
-2026-11-28 当前版本：聊天使用 ToolLoopAgent，工作使用官方 WorkflowAgent.generate()。聊天与工作共用输入区；同一对话可包含多个独立任务，意图路由区分新任务/补充，底部只显示当前任务进度，任务边界见第32节。内部修订自动继续，明确要求确认时首次等待；一次仅执行一个未结束的桌面任务。Docker代码沙箱与终端会话管理见第34、35节，后端重启而原容器仍运行时可重新连接计算进程。
-
-2026-11-26：在原有混合检索上增加事实版本层。事实、重复确认依据与变更事件仍在 data/rollouts.sqlite；历史原文不改。默认检索当前有效事实，历史问题可召回带状态的旧版本，顶部“事实记忆”可查看完整依据。上一阶段（11-25）只分析该机制，本轮正式实现，详见第 27 节。
-
-2026-11-25 更新：取消网页/桌面输入区的检索模式选择，每轮统一启用 RAG，旧客户端传入的模式字段不再改变此行为。执行过程继续展示召回片段、余弦距离、来源及耗时。已接入本机中文模型与 vec0，具体范围和限制见第 25 节；此前“尚未接入 RAG”的记录属于上一个阶段。
-
-日常使用 `npm run ui`，由一个 Next.js 进程在 `127.0.0.1:3000` 提供网页和同源 `/api/chat`。Agent 在处理请求时由后端创建，网页和 Agent 之间无需再启动单独的服务。`npm run chat` 保留为独立的终端入口，可用来学习 `agent.stream()`、验证模型连接和排查工具问题。
-
-桌面入口可双击 `dist-desktop/release/win-unpacked/LocalAgent.exe`，也可 `npm run desktop`。它自动启动独立的本机后台，使用随机端口和 `.next-desktop` 构建目录，保留原网页开发服务。关闭窗口隐藏到托盘，显式退出才停止其后台。配置继续读取项目 `.env`。第一版依赖本机项目、Node 和 Windows-MCP，不是可随意复制到其他电脑的独立软件。使用说明见 `desktop/README.md`。
-
-网页与桌面共同读取 `data/rollouts.sqlite`，截图和附件原文件在 `data/attachments/`，数据库保存引用和元数据。后端记录消息、工具输入输出、步骤、用量、停止原因和结构化流事件；流式消息约每 500 毫秒保存一次快照。JSONL 通过界面“导出 JSONL”或本机 API 生成。两个入口空闲时每两秒同步，窗口激活时立即检查；同一会话的并发执行和过期请求由数据库事务阻止。旧 JSON/JSONL 自动迁移且保留原件与备份；原浏览器的 localStorage 只用于一次性导入，成功后清除旧键。只实现存储和执行记录，未接入任务级断点恢复、RAG 或 Workflow，向量扩展目前仅加载并验证。
-
-微信首次使用时运行 `npm run weixin:login` 并扫码，之后用 `npm run weixin` 启动本机监听。微信会话中的 `/ping` 用于验证连接，普通文字交给共享 Agent。每轮用户和助手的原文写入 `.weixin/history.json`，监听重启后载入。
-
-为好友绑定时运行 `npm run weixin:login -- friend-1`，把终端显示的临时二维码交给对应好友。扫码确认后在独立终端运行 `npm run weixin -- friend-1`。每位好友使用不同别名，各监听进程只处理对应扫码账号的私聊。好友可用时间和公开搜索工具。
-
-本机网页、CLI 和个人微信可试用 `bash`、`readFile`、`writeFile`。示例文件 `/workspace/demo.txt` 位于 `just-bash` 的内存文件系统。网页每次请求创建新工作区，CLI 在当前会话内复用，个人微信在监听进程内复用。
-
-Windows-MCP 源码位于同级 `D:\document\job\Windows-MCP`，版本 0.9.0、提交 `a6ae7e1`，用仓库的 `uv.lock` 安装依赖。`.venv` 使用单独的 Python 3.14.10，源码为可编辑安装。管理工具和独立 Python 位于 `D:\document\job\.tools`。修改 Python 源码后重启对应 Agent 入口即可载入改动，新增依赖时需要重新同步环境。
-
-网页、CLI 和个人微信自动通过标准输入输出启动 Windows-MCP，工具以 `windows_` 前缀注册，例如 `windows_Process`、`windows_PowerShell`、`windows_Snapshot`。好友入口只注册原来的公共工具。网页、CLI 和个人微信分别在各自后端进程内复用连接。聊天请求结束或取消后保留 MCP 服务。当前网页/桌面聊天不再注册 Bash，CLI 与微信原入口的虚拟 Bash 保留；工作模式使用落盘文件和 Windows-MCP。连接时关闭上游匿名遥测，工具实现在官方源码中，应用只做协议连接、命名和生命周期管理。
-
-网页第一次请求创建 MCP 连接并发现工具，后续请求复用连接和工具列表。并发首次请求共用同一个初始化 Promise。连接状态通过 transport 的关闭事件更新，失效后下一次请求重新连接，初始化失败也可在后续请求重试。连接缓存放在进程的 globalThis 上以支持 Next.js 开发热更新，退出后端时关闭连接。界面中“初始化”计量完整连接过程，“复用连接”计量取得缓存连接或等待已有初始化的时间。旧消息保留原计时，重启后端后的首次请求重新初始化。
-
-接入 Vercel 组件时保留官方源码和能力。发现兼容问题或功能短板后，先确认需要修改的范围。项目自己的接线和适配置于独立文件。
+2026-11-28 整理后：app只保留Next入口、API和全局样式；界面在components，状态同步在hooks，后端与共享类型在src。官方组件不裁剪，实验脚本只在tests/fixtures中。详细架构与阅读顺序见README，迁移说明见docs/refactoring.md。下树逐项列出当前源码/配置，data、node_modules及构建产物属于运行生成，不在源码树中展开。
 
 ```text
 vercel-ai-sdk-cli/
-├── app/                              Next.js 网页和本机 API
+├── app/
 │   ├── api/
+│   │   ├── attachments/
+│   │   │   ├── [id]/
+│   │   │   │   └── route.ts  [AI 编写] 按哈希读取、校验、预览/下载附件
+│   │   │   └── route.ts  [AI 编写] 接收附件并按哈希保存文件和元数据
 │   │   ├── chat/
-│   │   │   └── route.ts              [AI 编写] 官方消息流，逐步保存对话和工具/模型事件
+│   │   │   └── route.ts  [AI 编写] 聊天请求校验、RAG、只读工具装配、流式返回及执行记录
 │   │   ├── facts/
-│   │   │   └── route.ts              [AI 编写] 本机同源只读 API，返回事实版本、状态和变更事件
-│   │   ├── tasks/
-│   │   │   ├── route.ts              [AI 编写] 任务列表/创建/确认/暂停/继续/修复重试，同源校验并启动本地恢复
-│   │   │   └── report/
-│   │   │       └── route.ts          [AI 编写] 导出任务、全部事件与计划版本；界面只展示近期 300 条事件
+│   │   │   └── route.ts  [AI 编写] 只读事实版本/来源查询接口
 │   │   ├── history/
-│   │   │   ├── route.ts              [AI 编写] SQLite 历史读取、版本校验和元数据保存，限定本机同源
-│   │   │   └── export/
-│   │   │       └── route.ts          [AI 编写] 从数据库导出整段会话及执行事件 JSONL，可内嵌附件
+│   │   │   ├── export/
+│   │   │   │   └── route.ts  [AI 编写] 一致性快照导出会话JSONL
+│   │   │   └── route.ts  [AI 编写] SQLite会话查询/元数据保存、ETag与并发保护
 │   │   ├── runs/
 │   │   │   └── [id]/
-│   │   │       └── route.ts          [AI 编写] 按运行 ID 导出本轮事件 JSONL
-│   │   └── attachments/
-│   │       ├── route.ts              [AI 编写] 接收附件、校验大小、保存原文件和元数据
-│   │       └── [id]/
-│   │           └── route.ts          [AI 编写] 按哈希读取、校验并预览/下载附件
-│   ├── chat-message.tsx              [AI 编写] 官方 Message 外接执行详情、工具输入输出、图片预览和运行导出
-│   ├── fact-memory-panel.tsx         [AI 编写] 用官方 Radix Dialog 装配事实档案弹窗、分组/搜索/筛选和版本时间线，保留来源与事件
-│   ├── task-center.tsx               [AI 编写] 复用官方 Message 的工作对话时间线，展示模型/工具/验收，底部进度与技术详情
-│   ├── work-session.ts               [AI 编写] 同会话多任务读取、消息路由、澄清记录、当前进度、控制操作与轮询
-│   ├── chat-models.ts                [AI 编写] 提供网页模型和强度选项，分别配置官方线路和中转站的代理
-│   ├── chat-workspace.tsx            [AI 编写] 官方 useChat、模型切换、SQLite API 同步、上传附件及旧浏览器记录迁移
-│   ├── globals.css                   [AI 编写] 页面样式与 Streamdown 插件的 Tailwind 扫描配置
-│   ├── layout.tsx                    [AI 编写] 页面外层、页面标题和 KaTeX 样式导入
-│   └── page.tsx                      [AI 编写] 网页入口，读取本机模型配置并加载聊天界面
-├── components/                       从官方注册表取得的 UI 组件
+│   │   │       └── route.ts  [AI 编写] 导出某轮执行的事件JSONL
+│   │   └── tasks/
+│   │       ├── report/
+│   │       │   └── route.ts  [AI 编写] 导出工作计划、版本及执行/验收证据
+│   │       └── route.ts  [AI 编写] 工作任务创建/归属、查询、暂停/继续/取消接口
+│   ├── globals.css  [AI 编写] 页面样式与 Streamdown 插件的 Tailwind 扫描配置
+│   ├── layout.tsx  [AI 编写] 页面外层、页面标题和 KaTeX 样式导入
+│   └── page.tsx  [AI 编写] 网页入口，读取本机模型配置并加载聊天界面
+├── components/
 │   ├── ai-elements/
-│   │   ├── LICENSE                   [Vercel 官方] AI Elements 的 Apache-2.0 许可证
-│   │   ├── message.tsx               [Vercel 官方] 渲染聊天消息、Markdown 和公式。
-│   │   └── shimmer.tsx               [Vercel 官方] 等待与生成进度动画。AI 只添加了来源注释
-│   └── ui/
-│       ├── LICENSE                   [shadcn/ui 官方] UI 组件的许可证
-│       ├── button-group.tsx          [shadcn/ui 官方] 为消息组件提供按钮组
-│       ├── button.tsx                [shadcn/ui 官方] 为消息组件提供按钮
-│       ├── separator.tsx             [shadcn/ui 官方] 为按钮组提供分隔线
-│       └── tooltip.tsx               [shadcn/ui 官方] 为消息操作提供提示
-├── lib/                              应用内的辅助代码
-│   ├── normalize-math.ts             [AI 编写] 显示时适配 GPT 的 LaTeX 分隔符，保留消息原文
-│   ├── attachment-previews.ts        [AI 编写] 识别文件引用与图片载荷，生成 UI 预览和可读的工具 JSON
-│   └── utils.ts                      [AI 编写] 合并样式类名，供官方 UI 组件使用
-├── src/                              共享 Agent、终端与微信入口
+│   │   ├── LICENSE  [上游组件/许可证] 保留官方源文件，未参与本轮拆改/格式化
+│   │   ├── message.tsx  [上游组件/许可证] 保留官方源文件，未参与本轮拆改/格式化
+│   │   └── shimmer.tsx  [上游组件/许可证] 保留官方源文件，未参与本轮拆改/格式化
+│   ├── chat/
+│   │   ├── fact-memory-panel.tsx  [AI 编写] 用官方 Radix Dialog 装配事实档案弹窗、分组/搜索/筛选和版本时间线，保留来源与事件
+│   │   ├── message.tsx  [AI 编写] 应用消息、工具/推理/检索过程展示，调用上游 Message组件
+│   │   ├── panel.tsx  [AI 编写] 当前对话、流式消息与输入区、聊天/工作切换
+│   │   ├── session-title.ts  [AI 编写] 从首条用户消息生成会话标题
+│   │   ├── transport.ts  [AI 编写] 浏览器聊天请求体整理，模型切换时使用可移植文本历史
+│   │   └── workspace.tsx  [AI 编写] 会话侧栏与外层布局，调用历史同步 Hook
+│   ├── ui/
+│   │   ├── button-group.tsx  [上游组件/许可证] 保留官方源文件，未参与本轮拆改/格式化
+│   │   ├── button.tsx  [上游组件/许可证] 保留官方源文件，未参与本轮拆改/格式化
+│   │   ├── LICENSE  [上游组件/许可证] 保留官方源文件，未参与本轮拆改/格式化
+│   │   ├── separator.tsx  [上游组件/许可证] 保留官方源文件，未参与本轮拆改/格式化
+│   │   └── tooltip.tsx  [上游组件/许可证] 保留官方源文件，未参与本轮拆改/格式化
+│   └── work/
+│       └── task-center.tsx  [AI 编写] 复用官方 Message 的工作对话时间线，展示模型/工具/验收，底部进度与技术详情
+├── desktop/
+│   ├── build.mjs  [AI 编写] 只构建桌面Next后台，无需重新打包壳
+│   ├── builder.json  [项目配置] electron-builder 的 Windows 构建配置
+│   ├── install-runtime.mjs  [AI 编写] 使用现有代理下载官方 Electron 并校验 SHA-256
+│   ├── main.cjs  [AI 编写] 窗口、托盘、后台启停、单实例和本地自检
+│   ├── pack.mjs  [AI 编写] 构建独立 Next.js 后台并调用官方打包工具
+│   ├── package.json  [项目配置] 声明网页、CLI 与微信入口的依赖和启动命令
+│   ├── README.md  [AI 编写] 桌面生命周期、数据、构建与验证说明
+│   └── start.mjs  [AI 编写] npm run desktop 启动入口
+├── docs/
+│   ├── architecture.svg  [AI 编写/渲染] README模块架构图，已用浏览器渲染检查
+│   └── refactoring.md  [AI 编写] 本次审查、拆分、删除和保留项的依据
+├── hooks/
+│   ├── use-chat-history.ts  [AI 编写] SQLite历史同步、旧localStorage迁移、模型/强度保存
+│   └── use-work-session.ts  [AI 编写] 工作任务与归属轮询、发送补充需求及暂停/继续控制
+├── lib/
+│   ├── attachment-previews.ts  [AI 编写] 识别文件引用与图片载荷，生成 UI 预览和可读的工具 JSON
+│   ├── normalize-math.ts  [AI 编写] 显示时适配 GPT 的 LaTeX 分隔符，保留消息原文
+│   └── utils.ts  [AI 编写] 合并样式类名，供官方 UI 组件使用
+├── src/
 │   ├── agent/
-│   │   ├── bash-worker.mjs           [AI 编写] 独立 worker 中运行官方 just-bash，处理命令和虚拟文件操作
-│   │   ├── bash-worker-workspace.ts  [AI 编写] 用消息连接网页与 worker，复用官方工具定义，管理超时和退出
-│   │   ├── bash-workspace.ts         [AI 编写] 初始化官方 bash-tool 的 just-bash 工作区及示例文件
-│   │   ├── local-agent.ts            [AI 编写] 装配官方 ToolLoopAgent，微信好友入口使用公共工具
-│   │   ├── fact-tools.ts             [AI 编写] 用官方 tool 注册 recallFacts/rememberFact，绑定当前用户原文与事实写入规则
-│   │   ├── readonly-tools.ts         [AI 编写] 聊天工具白名单，只注册快照/网页读取并禁止快照落盘参数
-│   │   ├── model-routing.ts          [AI 编写] 用官方适配器连接 OpenAI、中转站和 AI Gateway，配置推理强度
-│   │   ├── model-transport.ts        [AI 编写] 为模型请求提供直连或指定代理的网络连接
-│   │   ├── read-text-file.ts         [AI 编写] 注册受项目路径和文件大小限制的文本读取工具
-│   │   ├── run-guard.ts              [AI 编写] 工具结果分类、重复/交替检测、桌面观测停滞计数及执行入口超时拦截
-│   │   ├── windows-mcp.ts            [AI 编写] 通过官方 MCP 客户端加载同级源码服务的工具，统一加 windows_ 前缀
-│   │   ├── windows-mcp-service.ts    [AI 编写] 网页进程级连接缓存、并发初始化去重及失效后的重新连接
-│   │   └── web-search.ts             [AI 编写] 用官方 Tavily Search API 搜索公开网页，返回标题、链接和片段
+│   │   ├── bash-workspace.ts  [AI 编写] CLI/个人微信仍使用的内存Bash，初始为空
+│   │   ├── chat-models.ts  [AI 编写] 后端模型候选与连接选择，复用统一代理
+│   │   ├── fact-tools.ts  [AI 编写] 用官方 tool 注册 recallFacts/rememberFact，绑定当前用户原文与事实写入规则
+│   │   ├── local-agent.ts  [AI 编写] 装配官方 ToolLoopAgent，微信好友入口使用公共工具
+│   │   ├── model-errors.ts  [AI 编写] 模型HTTP/代理/摘要错误的用户可读说明
+│   │   ├── model-routing.ts  [AI 编写] 用官方适配器连接 OpenAI、中转站和 AI Gateway，配置推理强度
+│   │   ├── model-transport.ts  [AI 编写] 为模型请求提供直连或指定代理的网络连接
+│   │   ├── read-text-file.ts  [AI 编写] 注册受项目路径和文件大小限制的文本读取工具
+│   │   ├── readonly-tools.ts  [AI 编写] 聊天工具白名单，只注册快照/网页读取并禁止快照落盘参数
+│   │   ├── run-guard.ts  [AI 编写] 工具结果分类、重复/交替检测、桌面观测停滞计数及执行入口超时拦截
+│   │   ├── web-search.ts  [AI 编写] 用官方 Tavily Search API 搜索公开网页，返回标题、链接和片段
+│   │   ├── windows-mcp-service.ts  [AI 编写] 网页进程级连接缓存、并发初始化去重及失效后的重新连接
+│   │   └── windows-mcp.ts  [AI 编写] 通过官方 MCP 客户端加载同级源码服务的工具，统一加 windows_ 前缀
 │   ├── cli/
-│   │   └── chat.ts                   [AI 编写] npm run chat 入口，支持终端对话、模型切换、推理强度和流式输出
-│   ├── storage/
-│   │   ├── chat-store.ts             [AI 编写] SQLite 事务、历史迁移、消息与事件、并发冲突和 JSONL 导出
-│   │   ├── schema.ts                 [AI 编写] 会话、消息、运行、调用、事件、附件及关联表和索引
-│   │   ├── attachments.ts            [AI 编写] 二进制归档、SHA-256 去重与校验、模型请求前还原附件和已知密钥字段遮盖
-│   │   ├── record-ui-stream.ts       [AI 编写] 结构化流事件落盘与约 500 毫秒一次的消息快照
-│   │   ├── embedding-worker.mjs      [AI 编写] 独立 Worker 加载官方 Transformers.js 与 BAAI 中文模型，在本机 CPU 生成向量
-│   │   ├── embedding.ts              [AI 编写] 复用 Embedding Worker、关联并发请求并标识固定模型版本
-│   │   ├── memory-index.ts           [AI 编写] 消息/工具文本分段、增量向量化、vec0 查询、来源元数据和跨进程索引互斥
-│   │   ├── fact-memory.ts            [AI 编写] SQLite 事实版本/证据/事件、事务与版本冲突、失效及受管理原文/回声关联
-│   │   ├── keyword-search.ts         [AI 编写] ICU 中文分词、停用词、软件别名、完整技术标识编码与安全 FTS 查询
-│   │   ├── export-response.ts        [AI 编写] 一致性快照转为可下载 JSONL 响应
-│   │   └── local-request.ts          [AI 编写] 限定历史、导出和附件 API 的本机同源请求
+│   │   └── chat.ts  [AI 编写] npm run chat 入口，支持终端对话、模型切换、推理强度和流式输出
+│   ├── files/
+│   │   └── workspace.ts  [AI 编写] 任务目录路径边界、哈希与原子拒绝覆盖写入
 │   ├── sandbox/
-│   │   ├── docker.ts                  [AI 编写] 调用 Docker 开源引擎的隔离后端、作用域锁、资源策略、文件传输与取消清理
-│   │   ├── terminal-tools.ts          [AI 编写] 六种终端会话工具、参数边界、调用ID去重，复用当前沙箱作用域
-│   │   ├── terminal-broker.py         [AI 编写] 容器内进程服务，保持stdin/输出管道、Unix socket、期限和进程组终止；Python标准库
-│   │   ├── tools.ts                   [AI 编写] 复用官方 bash-tool 的三种工具，追加显式主机文件导入/导出；未改官方包
-│   │   ├── manage.ts                  [AI 编写] sandbox:setup/status/stop，只管理当前项目容器
-│   │   ├── README.md                  [AI 编写] 运行边界、使用步骤、两个终端实验的提示词与验收目标
-│   │   └── image/
-│   │       ├── Dockerfile             [AI 编写] 官方 Python 与 Node 基础镜像，镜像内固定实验程序
-│   │       ├── .dockerignore          [AI 编写] 只允许镜像配置和两份实验脚本进入构建上下文
-│   │       ├── long_task.py           [AI 编写] 固定进度/结果实验，默认120秒，输出 runId 与 PID
-│   │       └── interactive_task.py    [AI 编写] 随机挑战、后续 stdin 输入与成功结果实验
+│   │   ├── image/
+│   │   │   ├── .dockerignore  [项目配置] 仅镜像配置进入Docker构建上下文
+│   │   │   └── Dockerfile  [AI 编写] Python/Node纯运行镜像，不包含实验脚本
+│   │   ├── docker-client.ts  [AI 编写] 宿主Docker通信、输出预算、作用域锁
+│   │   ├── docker.ts  [AI 编写] Docker容器生命周期、Sandbox接口与终端RPC；通信/策略/Python已拆出
+│   │   ├── file-helper.py  [AI 编写] 容器内有界文件传输与哈希协议
+│   │   ├── manage.ts  [AI 编写] sandbox:setup/status/stop，只管理当前项目容器
+│   │   ├── policy.ts  [AI 编写] 纯运行镜像v2、容器身份/资源/路径策略
+│   │   ├── README.md  [AI 编写] 沙箱工具、恢复/资源边界与运行说明
+│   │   ├── terminal-broker.py  [AI 编写] 容器内进程服务，保持stdin/输出管道、Unix socket、期限和进程组终止；Python标准库
+│   │   ├── terminal-tools.ts  [AI 编写] 六种终端会话工具、参数边界、调用ID去重，复用当前沙箱作用域
+│   │   └── tools.ts  [AI 编写] 复用官方沙箱工具并加入显式文件导入/导出，无任务层反向依赖
+│   ├── shared/
+│   │   └── chat-types.ts  [AI 编写] 前后端共享消息与元数据类型，不依赖React组件
+│   ├── storage/
+│   │   ├── attachments.ts  [AI 编写] 二进制归档、SHA-256 去重与校验、模型请求前还原附件和已知密钥字段遮盖
+│   │   ├── chat-store.ts  [AI 编写] SQLite 事务、历史迁移、消息与事件、并发冲突和 JSONL 导出
+│   │   ├── embedding-worker.mjs  [AI 编写] 独立 Worker 加载官方 Transformers.js 与 BAAI 中文模型，在本机 CPU 生成向量
+│   │   ├── embedding.ts  [AI 编写] 复用 Embedding Worker、关联并发请求并标识固定模型版本
+│   │   ├── export-response.ts  [AI 编写] 一致性快照转为可下载 JSONL 响应
+│   │   ├── fact-memory.ts  [AI 编写] SQLite 事实版本/证据/事件、事务与版本冲突、失效及受管理原文/回声关联
+│   │   ├── keyword-search.ts  [AI 编写] ICU 中文分词、停用词、软件别名、完整技术标识编码与安全 FTS 查询
+│   │   ├── local-request.ts  [AI 编写] 限定历史、导出和附件 API 的本机同源请求
+│   │   ├── memory-index.ts  [AI 编写] 消息/工具文本分段、增量向量化、vec0 查询、来源元数据和跨进程索引互斥
+│   │   ├── record-ui-stream.ts  [AI 编写] 结构化流事件落盘与约 500 毫秒一次的消息快照
+│   │   └── schema.ts  [AI 编写] 会话、消息、运行、调用、事件、附件及关联表和索引
 │   ├── tasks/
-│   │   ├── work-types.ts             [AI 编写] Zod 计划/验收 schema、状态、依赖、执行尝试与需求版本
-│   │   ├── plan-policy.ts            [AI 编写] 内部计划自动放行，用户明确要求时首次确认，保留手动策略用于测试
-│   │   ├── work-store.ts             [AI 编写] SQLite 任务/计划/事件、模型上下文、消息收件箱、操作意图与幂等提交
-│   │   ├── work-intent.ts            [AI 编写] 明确新任务/继续指令规则、模型归属 schema、任务 ID 校验与桌面交接门禁
-│   │   ├── work-router.ts            [AI 编写] 复用代理/供应商调用 LLM 判断新旧目标、持久化路由/澄清、去重与消息投递恢复
-│   │   ├── work-tools.ts             [AI 编写] 复用 Windows-MCP、持久化文件读写/下载及文件/窗口/网页验收
-│   │   ├── browser-address.ts        [AI 编写] 只读 UI Automation 地址栏查询，核对真实前台页面
-│   │   ├── configured-model.ts       [AI 编写] 官方序列化协议适配，仅持久化模型选择 ID
-│   │   ├── work-model-steps.ts       [AI 编写] Node 步骤内重建供应商连接、密钥和代理
-│   │   ├── work-steps.ts             [AI 编写] 官方 use step：模型初始化、门禁、执行/观察、验收、恢复与输出转换
-│   │   └── workflow-runtime.ts       [AI 编写] 官方本地 World 初始化、同入口单进程约束、启动去重、控制投递与恢复
+│   │   ├── browser-address.ts  [AI 编写] 只读 UI Automation 地址栏查询，核对真实前台页面
+│   │   ├── configured-model.ts  [AI 编写] 官方序列化协议适配，仅持久化模型选择 ID
+│   │   ├── native-tools.ts  [AI 编写] Windows-MCP原生工具发现、超时、接管与控制释放
+│   │   ├── plan-policy.ts  [AI 编写] 内部计划自动放行，用户明确要求时首次确认，保留手动策略用于测试
+│   │   ├── verification.ts  [AI 编写] 独立文件/窗口/网页验收器，不把调用回执当成功
+│   │   ├── work-intent.ts  [AI 编写] 明确新任务/继续指令规则、模型归属 schema、任务 ID 校验与桌面交接门禁
+│   │   ├── work-model-steps.ts  [AI 编写] Node 步骤内重建供应商连接、密钥和代理
+│   │   ├── work-router.ts  [AI 编写] 复用代理/供应商调用 LLM 判断新旧目标、持久化路由/澄清、去重与消息投递恢复
+│   │   ├── work-steps.ts  [AI 编写] 官方 use step：模型初始化、门禁、执行/观察、验收、恢复与输出转换
+│   │   ├── work-store.ts  [AI 编写] SQLite 任务/计划/事件、模型上下文、消息收件箱、操作意图与幂等提交
+│   │   ├── work-tools.ts  [AI 编写] 工具目录、动作/只读路由与下载，底层文件及验收规则已拆出
+│   │   ├── work-types.ts  [AI 编写] Zod 计划/验收 schema、状态、依赖、执行尝试与需求版本
+│   │   └── workflow-runtime.ts  [AI 编写] 官方本地 World 初始化、同入口单进程约束、启动去重、控制投递与恢复
 │   └── weixin/
-│       ├── channel.ts                [AI 编写] 用 Vercel Chat SDK 和社区微信适配器接收绑定账号的私聊并回复
-│       ├── credentials.ts            [AI 编写] 按别名隔离凭据，验证扫码账号并阻止账号重复绑定
-│       ├── history.ts                [AI 编写] 读写微信对话 JSON，校验绑定账号
-│       ├── login.ts                  [AI 编写] 为个人账号或指定好友生成临时二维码并保存凭据
-│       ├── run.ts                    [AI 编写] 启动指定微信账号的监听，载入独立对话历史
-│       └── transport.ts              [AI 编写] 限定 iLink 请求目标，独立于模型线路配置网络
-├── workflows/
-│   └── desktop-work.ts               [AI 编写] 官方 WorkflowAgent + use workflow/createHook，动态规划和持久化工具循环
-├── desktop/                          Electron 桌面连接与构建代码，均为应用自有代码
-│   ├── main.cjs                      [AI 编写] 窗口、托盘、后台启停、单实例和本地自检
-│   ├── start.mjs                     [AI 编写] npm run desktop 启动入口
-│   ├── pack.mjs                      [AI 编写] 构建独立 Next.js 后台并调用官方打包工具
-│   ├── install-runtime.mjs           [AI 编写] 使用现有代理下载官方 Electron 并校验 SHA-256
-│   ├── builder.json                  [项目配置] electron-builder 的 Windows 构建配置
-│   ├── package.json                  [项目配置] 最小桌面壳清单，避免复制 Agent 的全部 npm 依赖
-│   ├── workspace.local.json          [打包生成] 本机项目与 Node 路径，无密钥，Git 忽略
-│   └── README.md                     [项目文档] 启动、更新、数据和第一版边界
+│       ├── channel.ts  [AI 编写] 用 Vercel Chat SDK 和社区微信适配器接收绑定账号的私聊并回复
+│       ├── credentials.ts  [AI 编写] 按别名隔离凭据，验证扫码账号并阻止账号重复绑定
+│       ├── history.ts  [AI 编写] 读写微信对话 JSON，校验绑定账号
+│       ├── login.ts  [AI 编写] 为个人账号或指定好友生成临时二维码并保存凭据
+│       ├── run.ts  [AI 编写] 启动指定微信账号的监听，载入独立对话历史
+│       └── transport.ts  [AI 编写] 微信HTTPS端点白名单与独立代理传输
 ├── tests/
-│   ├── storage.test.mjs              [AI 编写] SQLite 迁移、事务、跨进程写入、附件还原、完整导出和损坏保护
-│   ├── memory.test.mjs               [AI 编写] 真实中文模型与隔离 vec0 的排序、工具失败、网页排除及更新测试
-│   ├── fact-memory.test.mjs          [AI 编写] 事实变化/纠错/撤回/失效、范围/空间隔离、并发版本、十次重复与旧回声检索测试
-│   ├── fact-panel-ui.mjs            [AI 编写] 准备隔离事实数据和真实 Next 生产服务，启动隐藏 Electron 验证弹窗
-│   ├── fact-panel-ui.cjs            [AI 编写] 验证分组、版本/状态、搜索/筛选、Esc/焦点及桌面/窄屏截图，不调用模型
-│   ├── work.test.mjs                  [AI 编写] 计划版本/依赖、批准与允许工具、前提、未知结果防重放和最终复核
-│   ├── work-intent.test.mjs           [AI 编写] 明确指令优先、跨会话目标拒绝、歧义澄清与执行边界交接验证
-│   ├── sandbox.test.mjs               [AI 编写] 路径、惰性注册、真实 Docker 约束、传输/导出/哈希、EOF 与超时清理
-│   ├── terminal.test.mjs              [AI 编写] 固定120秒任务、挑战输入、跨Node进程重连、去重、EOF、期限/取消、输出上限及失效ID
-│   ├── workflow.integration.mjs      [AI 编写] 官方 WorkflowAgent + 本机模型，验证动态计划、版本审批、暂停、换端口重启及突然退出
-│   ├── workflow-ui.cjs               [AI 编写] 隐藏 Electron 验证工作模式、输入区创建任务、批准、暂停/刷新/继续和窄屏
-│   ├── run-guard.test.mjs             [AI 编写] 防循环、取消、接管、批次拦截和原生 SDK 集成测试
-│   ├── chat-persistence-smoke.mjs     [AI 编写] 模拟模型加真实工具验证路由、共享数据库、附件、导出及暂停原因
-│   └── desktop-storage-smoke.cjs      [AI 编写] 两个真实 Electron 浏览器上下文验证跨端消息同步、顺序和图片恢复
-├── data/                             [本机生成] 业务数据与运行日志，Git 忽略
-│   ├── rollouts.sqlite               [应用生成] 网页/桌面的会话、消息、运行、调用、事件及文件元数据的权威来源
-│   ├── rollouts.sqlite-wal           [SQLite 运行时生成] 尚未合并回主文件的事务数据，运行中不可单独删除
-│   ├── rollouts.sqlite-shm           [SQLite 运行时生成] 多连接协调使用的共享索引文件
-│   ├── attachments/                  [应用生成] 按哈希分目录的截图、上传附件原文件，不进浏览器 localStorage
-│   ├── models/                       [下载缓存] BAAI 模型的 ONNX 权重、分词器与配置；固定版本，不进 Git
-│   ├── workspaces/                   [应用生成] 动态任务的持久化文件目录；下载和写文本工具仅在本任务目录操作
-│   ├── task-workspaces/              [旧版遗留] 原固定文件整理测试产物；保留文件与数据库历史，不由新版继续执行
-│   ├── @ai-sdk/workflow/             [Vercel 官方包] WorkflowAgent 与持久化模型/工具循环；未改源码
-│   ├── workflow/                     [官方运行时生成] web/desktop 各自的 world.db、队列鉴权文件和构建用临时数据
-│   ├── backups/
-│   │   └── legacy/                   [迁移生成] 迁移前的 JSON/JSONL 原件副本，文件名含内容哈希
-│   ├── chats.json                    [旧版遗留] 已迁移，保留原件，不再作为新版读写来源
-│   ├── runs/                         [旧版遗留] 已迁移的旧 JSONL，不再持续追加；新版按需导出
-│   ├── desktop.log                   [应用生成] 桌面后台输出
-│   ├── electron-cache/               [下载缓存] 已校验的官方 Electron ZIP
-│   ├── persistence-smoke-result.json [测试生成] 模拟模型/真实工具的测试摘要
-│   ├── sqlite-ui-smoke.png            [测试生成] 隔离数据的双端同步界面截图
-│   └── sqlite-ui-ready.json           [测试生成] 可选 Electron 自检的临时连接信息，无密钥
-├── dist-desktop/                     [构建生成] release/win-unpacked 中的 exe、DLL 和 resources
-├── .weixin/                           [本机生成] 微信本地数据，已加入 Git 忽略规则
-│   ├── credentials.json              [扫码生成] 个人微信绑定凭据
-│   ├── history.json                  [收到普通消息并生成回复后创建] 个人微信对话原文
-│   └── accounts/
-│       └── account-friend-1/          [示例] 一位好友的本地目录
-│           ├── credentials.json      [扫码生成] 好友微信绑定凭据
-│           └── history.json          [收到普通消息并生成回复后创建] 好友微信对话原文
-├── .env                              [本机配置] API 地址、密钥和代理，密钥由用户填写
-├── .gitignore                        [项目配置] 定义密钥、依赖和生成文件的 Git 忽略规则
-├── next-env.d.ts                     [Next.js 生成] 网页的框架类型声明
-├── next.config.ts                    [AI 编写] 用官方 withWorkflow 包装现有 Next 配置，固定本地 World 及构建/运行存储位置
-├── package-lock.json                 [npm 生成] 记录安装的依赖版本
-├── package.json                      [项目配置] 声明网页、CLI 与微信入口的依赖和启动命令
-├── postcss.config.mjs                [AI 编写] 配置 Tailwind CSS 的 PostCSS 插件
-├── tsconfig.json                     [AI 编写] CLI 的 TypeScript 检查配置
-├── tsconfig.ui.json                  [AI 编写] 网页的 TypeScript 检查配置及官方组件的导入别名
-├── 学习agent日志.md                  [项目文档] 记录学习节点、项目结构与源码来源
-├── .git/                             [Git 生成] 版本库内部数据
-├── .next/                            [Next.js 生成] 网页编译产物、缓存与生成类型
-├── .next-desktop/                    [Next.js 生成] 桌面端独立构建与缓存
-└── node_modules/                     [npm 安装] 官方依赖，未改源码
-    ├── ai/                          [Vercel 官方] ToolLoopAgent、工具与聊天流协议
-    ├── @ai-sdk/workflow/             [Vercel 官方] WorkflowAgent、可持久化模型与工具循环
-    ├── workflow/                    [Vercel 官方] Workflow 编译、Hook、重放与 Local World
-    ├── @ai-sdk/mcp/                  [Vercel 官方] MCP 连接、工具定义和模型输出转换
-    └── …                            其余已安装的 React/UI/模型适配器/检索依赖
+│   ├── fixtures/
+│   │   └── sandbox/
+│   │       ├── interactive_task.py  [测试夹具] 随机挑战/后续stdin程序，不随正式镜像发布
+│   │       └── long_task.py  [测试夹具] 120秒进度程序，仅由测试显式传入容器
+│   ├── chat-persistence-smoke.mjs  [AI 编写] 模拟模型加真实工具验证路由、共享数据库、附件、导出及暂停原因
+│   ├── desktop-storage-smoke.cjs  [AI 编写] 两个真实 Electron 浏览器上下文验证跨端消息同步、顺序和图片恢复
+│   ├── fact-memory.test.mjs  [AI 编写] 事实变化/纠错/撤回/失效、范围/空间隔离、并发版本、十次重复与旧回声检索测试
+│   ├── fact-panel-ui.cjs  [AI 编写] 验证分组、版本/状态、搜索/筛选、Esc/焦点及桌面/窄屏截图，不调用模型
+│   ├── fact-panel-ui.mjs  [AI 编写] 准备隔离事实数据和真实 Next 生产服务，启动隐藏 Electron 验证弹窗
+│   ├── memory.test.mjs  [AI 编写] 真实中文模型与隔离 vec0 的排序、工具失败、网页排除及更新测试
+│   ├── README.md  [AI 编写] 独立回归/UI测试和按需加载的人工实验步骤
+│   ├── responses-history.test.mjs  [项目源码/配置] 详见文件内定义
+│   ├── run-guard.test.mjs  [AI 编写] 防循环、取消、接管、批次拦截和原生 SDK 集成测试
+│   ├── sandbox.test.mjs  [AI 编写] 路径、惰性注册、真实 Docker 约束、传输/导出/哈希、EOF 与超时清理
+│   ├── source-boundaries.test.mjs  [AI 编写] 检查运行代码不引用测试、后端不反向依赖React视图，以及导入路径存在
+│   ├── storage.test.mjs  [AI 编写] SQLite 迁移、事务、跨进程写入、附件还原、完整导出和损坏保护
+│   ├── terminal.test.mjs  [AI 编写] 固定120秒任务、挑战输入、跨Node进程重连、去重、EOF、期限/取消、输出上限及失效ID
+│   ├── work-intent.test.mjs  [AI 编写] 明确指令优先、跨会话目标拒绝、歧义澄清与执行边界交接验证
+│   ├── work.test.mjs  [AI 编写] 计划版本/依赖、批准与允许工具、前提、未知结果防重放和最终复核
+│   ├── workflow-ui.cjs  [AI 编写] 隐藏 Electron 验证工作模式、输入区创建任务、批准、暂停/刷新/继续和窄屏
+│   └── workflow.integration.mjs  [AI 编写] 官方 WorkflowAgent + 本机模型，验证动态计划、版本审批、暂停、换端口重启及突然退出
+├── workflows/
+│   └── desktop-work.ts  [AI 编写] 官方 WorkflowAgent + use workflow/createHook，动态规划和持久化工具循环
+├── .env.example  [项目配置] 不含密钥的环境变量模板
+├── .gitignore  [项目配置] 定义密钥、依赖和生成文件的 Git 忽略规则
+├── .prettierignore  [项目配置] 排除官方组件、生成文件和私有数据
+├── .prettierrc.json  [项目配置] 统一代码格式
+├── 学习agent日志.md  [项目文档] 记录学习节点、项目结构与源码来源
+├── next.config.ts  [AI 编写] 用官方 withWorkflow 包装现有 Next 配置，固定本地 World 及构建/运行存储位置
+├── package-lock.json  [npm 生成] 记录安装的依赖版本
+├── package.json  [项目配置] 声明网页、CLI 与微信入口的依赖和启动命令
+├── postcss.config.mjs  [AI 编写] 配置 Tailwind CSS 的 PostCSS 插件
+├── README.md  [AI 编写] 项目介绍、架构图、技术栈、环境/运行/数据边界与源码阅读路线
+├── tsconfig.json  [AI 编写] CLI 的 TypeScript 检查配置
+└── tsconfig.ui.json  [AI 编写] 网页的 TypeScript 检查配置及官方组件的导入别名
 ```
 
-
+本机私有/生成目录：data保存SQLite、附件、任务文件、模型缓存和Workflow引擎状态；.weixin保存凭据和微信历史；.next*、dist-desktop为构建输出；node_modules为上游依赖；.env为私有配置。没有删除原数据库、历史、附件或凭据。Docker改用v2纯运行镜像，旧临时会话ID不能迁移到新容器。
 
 # bug 与经验
 
@@ -1937,3 +1907,16 @@ Workflow 管的是逻辑任务，例如“收集数据→生成报告→验收�
 原样120秒脚本经终端会话正常结束，退出码0，前后runId/PID一致；同一挑战脚本先给随机码，再由stdin回传答案，退出码从原来的3变成0。真实容器测试还验证独立Node进程重连、重复启动与输入去重、显式EOF、取消、超时不删除工作区、输出截断、跨范围ID拒绝、容器丢失后不重建。类型检查、原有规则/存储/记忆/路由回归及网页终端链路通过；模型请求使用本机模拟服务。复现提示词见 src/sandbox/README.md。
 
 源码学习可按“UI消息→路由→模型循环→工具定义→真实执行→结果归档→下一次模型输入”追一条请求，再看任务检查点/事实版本/RAG。skill 是供Agent按需读取的任务说明与程序性知识；harness 是围绕模型的运行支架，含上下文、工具、权限、恢复、观测与评测，当前这些工程属于其组成部分。调度/持久化虽不改变模型权重，却会决定下一轮模型看到哪些可靠结果、是否丢任务，不能仅按是否直接改模型输出判断价值。准备简历前更值得做固定任务集和故障注入对照，报告真实成功率、耗时、模型调用数及恢复边界，而不是继续堆组件。
+
+
+## 36. 阅读前整理：运行代码、测试与依赖方向（2026-11-28）
+
+检查静态导入和入口后，把正式镜像的实验脚本迁入tests/fixtures，测试显式写入测试容器；普通会话工作目录为空。CLI/微信的demo.txt与系统说明移除，网页已经不使用的just-bash worker和Electron内置自检分支删除。原历史/事实/附件与数据库没有清理。
+
+界面拆成workspace、panel、transport与历史Hook；消息类型移到src/shared，后端不再从React组件取类型。work-tools拆出底层文件边界、原生MCP调用和独立验收；沙箱和任务共同依赖files模块，解除二者循环依赖。Docker通信、策略和Python文件协议拆出，官方Sandbox接口保持。Workflow持久化步骤名称/文件边界保持，格式化不移动恢复步骤。
+
+独立tests不是运行冗余：它们保护重构前后的状态与副作用语义。旧历史迁移和事实test空间也保留，前者保护旧数据，后者防止虚构偏好污染真实画像。SQLite应用任务与Workflow引擎状态职责不同，并不因同时保存状态就应删除其中一个。
+
+新增根README中的Mermaid架构图、源码阅读链、无密钥.env.example、测试说明和重构清单；使用Prettier保持可读格式，忽略官方组件、私有数据与生成目录。正式镜像升级local-agent-code-sandbox:2并分离容器标识，旧进程ID不能接到新容器。现阶段仍为依赖本机环境的学习项目，不把源码整理等同于完成生产发行或安全审计。
+
+本轮最终验证：45项常规测试通过，另3项真实Docker测试在7项沙箱/终端组中全部通过（含原样120秒程序）；类型与格式检查、生产构建、开发/生产聊天、Workflow重启/验收及工作UI、事实UI回归通过。README链接检查及架构图浏览器渲染通过，未调用付费LLM。

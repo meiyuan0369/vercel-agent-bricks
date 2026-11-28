@@ -10,7 +10,7 @@ const fetchWithDispatcher = undiciFetch as unknown as (
 
 export function fetchForProxy(proxy: string | undefined): typeof fetch {
   const url = proxy?.trim();
-  let dispatcher: Agent | ProxyAgent = directAgent ??= new Agent();
+  let dispatcher: Agent | ProxyAgent = (directAgent ??= new Agent());
   if (url) {
     dispatcher = proxyAgents.get(url) ?? new ProxyAgent(url);
     proxyAgents.set(url, dispatcher);

@@ -1,5 +1,6 @@
 // Streamdown's math plugin uses $$ for both forms. Preserve Markdown code and existing math.
-const inlineTokens = /(?<![\\`])(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)|(?<!\\)\$\$[\s\S]*?\$\$|(?<!\\)\\\[(?<block>[\s\S]*?)(?<!\\)\\\]|(?<!\\)\\\((?<inline>[^\r\n]*?)(?<!\\)\\\)/g;
+const inlineTokens =
+  /(?<![\\`])(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)|(?<!\\)\$\$[\s\S]*?\$\$|(?<!\\)\\\[(?<block>[\s\S]*?)(?<!\\)\\\]|(?<!\\)\\\((?<inline>[^\r\n]*?)(?<!\\)\\\)/g;
 
 function normalizeText(text: string): string {
   return text.replace(inlineTokens, (match, _ticks, block?: string, inline?: string) => {

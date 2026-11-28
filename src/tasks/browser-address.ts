@@ -1,6 +1,6 @@
 // Read-only UI Automation query. An address echoed by Scrape or a link in the
 // page's DOM does not prove which URL is open in the foreground browser.
-export const browserAddressCommand=`
+export const browserAddressCommand = `
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class WorkForeground{[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();}'
 $handle=[WorkForeground]::GetForegroundWindow()

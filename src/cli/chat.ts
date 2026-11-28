@@ -3,7 +3,15 @@ import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { APICallError, RetryError, type ModelMessage } from 'ai';
 import { createBashWorkspace, type BashWorkspace } from '../agent/bash-workspace.ts';
-import { connectModel, isModelProfile, modelChoices, profileLabels, supportedEfforts, type ModelConnection, type ReasoningEffort } from '../agent/model-routing.ts';
+import {
+  connectModel,
+  isModelProfile,
+  modelChoices,
+  profileLabels,
+  supportedEfforts,
+  type ModelConnection,
+  type ReasoningEffort,
+} from '../agent/model-routing.ts';
 import { createLocalAgent, localPlatform } from '../agent/local-agent.ts';
 import { connectWindowsMCP } from '../agent/windows-mcp.ts';
 
@@ -28,14 +36,28 @@ function applyProxy(value: string | undefined) {
 }
 
 let runStopMessage = '';
-function createAgent(connection: ModelConnection, bashWorkspace: BashWorkspace, effort?: ReasoningEffort) {
-  return createLocalAgent(connection, projectDirectory, effort, undefined, bashWorkspace, windows?.tools, async (event, details) => {
-    if (event === 'guard-update') {
-      const control = details.control as { status: string; message: string };
-      if (control.status === 'paused' || control.status === 'cancelled') runStopMessage = control.message;
-      if (control.message) console.log(`\n[运行监测] ${control.message}`);
-    }
-  }, windows?.onTakeover);
+function createAgent(
+  connection: ModelConnection,
+  bashWorkspace: BashWorkspace,
+  effort?: ReasoningEffort,
+) {
+  return createLocalAgent(
+    connection,
+    projectDirectory,
+    effort,
+    undefined,
+    bashWorkspace,
+    windows?.tools,
+    async (event, details) => {
+      if (event === 'guard-update') {
+        const control = details.control as { status: string; message: string };
+        if (control.status === 'paused' || control.status === 'cancelled')
+          runStopMessage = control.message;
+        if (control.message) console.log(`\n[运行监测] ${control.message}`);
+      }
+    },
+    windows?.onTakeover,
+  );
 }
 
 let connection: ModelConnection;
@@ -57,7 +79,9 @@ let effort: ReasoningEffort | undefined;
 let agent = createAgent(connection, bashWorkspace);
 let lastResponseModelId: string | undefined;
 const input = createInterface({ input: process.stdin, output: process.stdout, prompt: '你> ' });
-console.log(`AI SDK 命令行助手（本机 ${localPlatform}）。${profileLabels[connection.profile]} · 请求模型 ${connection.modelId}。`);
+console.log(
+  `AI SDK 命令行助手（本机 ${localPlatform}）。${profileLabels[connection.profile]} · 请求模型 ${connection.modelId}。`,
+);
 console.log('/models 列出模型 · /use 切换 · /effort 推理强度 · /model 当前模型 · /exit 退出');
 if (process.stdin.isTTY) input.prompt();
 
@@ -69,7 +93,9 @@ try {
 
     if (prompt === '/model') {
       console.log(`${connection.profile}/${connection.modelId} · 推理强度 ${effort ?? 'default'}`);
-      console.log(lastResponseModelId ? `上一轮 SDK 记录的模型：${lastResponseModelId}` : '暂无成功响应。');
+      console.log(
+        lastResponseModelId ? `上一轮 SDK 记录的模型：${lastResponseModelId}` : '暂无成功响应。',
+      );
     } else if (prompt === '/models') {
       for (const [source, models] of Object.entries(modelChoices)) {
         for (const modelId of models) console.log(`  /use ${source}/${modelId}`);
@@ -99,14 +125,16 @@ try {
     } else if (command === '/effort') {
       const argument = prompt.slice(command.length).trim();
       const allowed = supportedEfforts(connection);
-      const requested = allowed.find(level => level === argument);
+      const requested = allowed.find((level) => level === argument);
       if (argument === 'default' || requested !== undefined) {
         effort = requested;
         agent = createAgent(connection, bashWorkspace, effort);
         console.log(`当前推理强度是 ${effort ?? 'default'}。`);
       } else {
         if (argument) console.log('当前模型的配置不接受这个推理强度。');
-        console.log(`当前推理强度是 ${effort ?? 'default'}。可选 ${['default', ...allowed].join('、')}。`);
+        console.log(
+          `当前推理强度是 ${effort ?? 'default'}。可选 ${['default', ...allowed].join('、')}。`,
+        );
       }
     } else if (prompt) {
       runStopMessage = '';
@@ -130,7 +158,9 @@ try {
             case 'tool-error':
               if (writingText) console.log();
               writingText = false;
-              console.log(`${part.type === 'tool-result' ? '[工具已执行]' : '[工具执行失败]'} ${part.toolName}`);
+              console.log(
+                `${part.type === 'tool-result' ? '[工具已执行]' : '[工具执行失败]'} ${part.toolName}`,
+              );
               break;
             case 'error':
               throw part.error;
@@ -139,11 +169,17 @@ try {
           }
         }
 
-        const [responseMessages, response] = await Promise.all([result.responseMessages, result.response]);
+        const [responseMessages, response] = await Promise.all([
+          result.responseMessages,
+          result.response,
+        ]);
         history.push(userMessage, ...responseMessages);
         lastResponseModelId = response.modelId;
         if (writingText) console.log();
-        if (!hasText) console.log(runStopMessage ? `助手> 本轮已停止：${runStopMessage}` : '助手> 模型本轮没有返回文字。');
+        if (!hasText)
+          console.log(
+            runStopMessage ? `助手> 本轮已停止：${runStopMessage}` : '助手> 模型本轮没有返回文字。',
+          );
       } catch (error) {
         if (writingText) console.log();
         const lastError = RetryError.isInstance(error) ? error.lastError : error;
