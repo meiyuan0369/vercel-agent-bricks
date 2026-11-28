@@ -143,6 +143,14 @@ export class RunGuard {
     // Releasing control is cleanup, not evidence of task progress.
     if (name === 'windows_ControlStatus') return;
     this.calls++;
+    // Managed terminal reads can legitimately return the same running state.
+    // Their service owns a hard process deadline; don't confuse waiting with
+    // a failed desktop action. Finished/lost/error results retain normal guards.
+    const job=output as Record<string,unknown>|null;
+    if(['sandboxReadProcessOutput','sandboxProcessStatus'].includes(name)&&!threw&&
+      job?.managedTerminal===true&&job.status==='running'&&job.pending===true&&
+      typeof job.createdAt==='number'&&typeof job.deadlineAt==='number'&&
+      job.deadlineAt>job.createdAt&&job.deadlineAt-job.createdAt<=600)return;
     const normalized = stableValue(output, name === 'windows_Snapshot' || name === 'windows_Screenshot');
     const resultHash = fingerprint(normalized);
     const callKey = fingerprint([name, stableValue(input)]);

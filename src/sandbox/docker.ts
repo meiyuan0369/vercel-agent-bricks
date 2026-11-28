@@ -1,6 +1,7 @@
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {resolve,posix} from 'node:path';
+import {readFile} from 'node:fs/promises';
 import type {Sandbox,CommandResult} from 'bash-tool';
 
 export const SANDBOX_IMAGE='local-agent-code-sandbox:1';
@@ -92,6 +93,31 @@ export class DockerCodeSandbox implements Sandbox{
   }
   private async removeOwned(){const c=await this.inspect();if(c){const r=await docker(['rm','--force',this.identity.name],{timeoutMs:10000});if(r.exitCode!==0&&!/No such container/i.test(r.stderr))throw Error('未确认沙箱已停止：'+r.stderr);}}
   async stop(){return locked(this.identity.name,()=>this.removeOwned());}
+  // RPC clients are short lived. The process owner is a Python broker INSIDE
+  // this container, so closing the UI/Node server does not close its stdin.
+  async terminalRequest(request:Record<string,unknown>){return locked(this.identity.name,async()=>{
+    this.signal?.throwIfAborted();
+    if(request.op==='start')await this.ensure();
+    const container=await this.inspect();
+    const lost={status:'lost',success:false,message:'原终端所在容器已停止或被替换；不能恢复其进程，也不会自动重放命令。'};
+    if(!container?.State.Running)return lost;
+    const payload={...request};
+    if(request.sessionId){
+      const match=String(request.sessionId).match(/^([a-f0-9]{64}):([a-f0-9]{64})$/);
+      if(!match||match[1]!==container.Id)return lost;
+      payload.id=match[2];delete payload.sessionId;
+    }
+    const source=await readFile(resolve(process.cwd(),'src/sandbox/terminal-broker.py'),'utf8');
+    const r=await docker(['exec','--interactive',container.Id,'python','-c',source],{
+      input:JSON.stringify({...payload,_source:source}),signal:this.signal,timeoutMs:14000,maxBytes:192*1024,
+    });
+    // An interrupted RPC is not evidence that a job stopped. Do not remove the
+    // container or launch a replacement; list/read will reconcile its state.
+    if(r.exitCode!==0||r.truncated)throw Error('终端状态未确认，请先查询会话，勿重放命令：'+r.stderr.slice(0,500));
+    const result=JSON.parse(r.stdout);
+    const decorate=(job:Record<string,unknown>)=>({...job,...(job.id?{sessionId:container.Id+':'+job.id}:{}),...(job.status==='timed-out'?{timedOut:true}:{}),managedTerminal:true,sandbox:this.info()});
+    return Array.isArray(result.sessions)?{sessions:result.sessions.map(decorate),sandbox:this.info()}:decorate(result);
+  });}
   info(){return {provider:'local-docker',container:this.identity.name,os:'Linux',workspace:'/workspace',network:'none',hostMounts:false,memoryMB:512,cpus:1,pidsLimit:64,commandTimeoutMs:this.commandTimeoutMs,lifetimeSeconds:1800,ephemeral:true};}
   async executeCommand(command:string):Promise<CommandResult>{
     if(typeof command!=='string'||!command.trim()||command.length>64000)throw Error('沙箱命令为空或超过64KB');

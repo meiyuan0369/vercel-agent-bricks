@@ -33,8 +33,11 @@ const mock=createServer(async(req,res)=>{
   if(goal.includes('sandbox-code-fixture')){
     const hash=createHash('sha256').update('第100个素数：541\n').digest('hex'),path=join(workspace,'sandbox-artifacts','prime-result-'+hash.slice(0,16)+'.txt');
     const done=toolName=>body.messages.some(m=>m.role==='tool'&&issued.get(m.tool_call_id)?.input?.toolName===toolName&&m.content.includes('"outcome":"returned"'));
-    if(!state.planVersion){name='updatePlan';input={expectedVersion:0,goal:'在沙箱计算并显式导出验收',reason:'只在容器执行生成代码，独立核对导出文件',steps:[{id:'code',title:'隔离计算、导出并验收',allowedTools:['sandboxBash','sandboxExportFile'],dependsOn:[],preconditions:[],acceptance:[{kind:'file',path,type:'file',contains:'第100个素数：541',sha256:hash}]}]};}
-    else if(!done('sandboxBash')){name='performAction';input={subtaskId:'code',toolName:'sandboxBash',input:{command:`python - <<'PY'
+    const receipt=body.messages.findLast(m=>m.role==='tool'&&['sandboxStartProcess','sandboxReadProcessOutput'].includes(issued.get(m.tool_call_id)?.input?.toolName));
+    const parsed=receipt?JSON.parse(receipt.content):null,job=parsed?.output??parsed;
+    if(!state.planVersion){name='updatePlan';input={expectedVersion:0,goal:'在沙箱计算并显式导出验收',reason:'只在容器执行生成代码，独立核对导出文件',steps:[{id:'code',title:'隔离计算、导出并验收',allowedTools:['sandboxStartProcess','sandboxExportFile'],dependsOn:[],preconditions:[],acceptance:[{kind:'file',path,type:'file',contains:'第100个素数：541',sha256:hash}]}]};}
+    else if(!done('sandboxStartProcess')){name='performAction';input={subtaskId:'code',toolName:'sandboxStartProcess',input:{timeoutSeconds:10,command:`python - <<'PY'
+import time
 from pathlib import Path
 p=[];n=2
 while len(p)<100:
@@ -42,7 +45,9 @@ while len(p)<100:
  n+=1
 Path('prime-result.txt').write_text('第100个素数：'+str(p[-1])+'\\n',encoding='utf-8')
 print(p[-1])
+time.sleep(1)
 PY`}};}
+    else if(job?.status==='running'||job?.hasMore){name='observe';input={toolName:'sandboxReadProcessOutput',input:{sessionId:job.sessionId,cursor:job.nextCursor,waitMs:1000}};}
     else if(!done('sandboxExportFile')){name='performAction';input={subtaskId:'code',toolName:'sandboxExportFile',input:{path:'/workspace/prime-result.txt'}};}
     else if(state.plan.steps[0].status!=='verified'){name='verifySubtask';input={subtaskId:'code'};}
     else {name='completeTask';input={summary:'真实Docker计算、导出文件及SHA-256均已独立验收'};}
@@ -146,7 +151,7 @@ try{
   await stop();await boot();const restoredRouting=await fetch(origin+'/api/tasks?sessionId='+routeSession,{headers:{Origin:origin}}).then(r=>r.json());assert.equal(restoredRouting.tasks[0].id,switchingId);assert.equal(restoredRouting.tasks.length,4);assert.ok(restoredRouting.routing.find(r=>r.messageId===unclear.body.messageId).resolvedBy);
   const routeExport=await fetch(origin+'/api/history/export?sessionId='+routeSession,{headers:{Origin:origin}}).then(r=>r.text());assert.ok(routeExport.includes('work-routing'));
   const sandboxId=randomUUID();const sbCreated=await api({action:'create',id:sandboxId,sessionId:randomUUID(),model:'default/relay/fixture',goal:'sandbox-code-fixture：执行生成算法，导出报告并独立验收'});assert.equal(sbCreated.status,202);sandboxWorkspace=sbCreated.body.workspace;
-  const sbDone=await until(sandboxId,t=>t.state==='completed');assert.equal(sbDone.plan.steps[0].status,'verified');assert.ok(sbDone.events.some(e=>e.event==='tool-end'&&e.body_json.includes('sandboxBash')&&e.body_json.includes('local-docker')));assert.ok(sbDone.events.some(e=>e.event==='tool-end'&&e.body_json.includes('sandboxExportFile')));
+  const sbDone=await until(sandboxId,t=>t.state==='completed');assert.equal(sbDone.plan.steps[0].status,'verified');assert.ok(sbDone.events.some(e=>e.event==='tool-end'&&e.body_json.includes('sandboxStartProcess')&&e.body_json.includes('local-docker')));assert.ok(sbDone.events.some(e=>e.event==='observation'&&e.body_json.includes('sandboxReadProcessOutput')));assert.ok(sbDone.events.some(e=>e.event==='tool-end'&&e.body_json.includes('sandboxExportFile')));
   console.log('PASS: durable Workflow -> real Docker generated code -> explicit artifact export -> independent file/hash acceptance');
   console.log(JSON.stringify({passed:true,checks:['durable WorkflowAgent','explicit initial/manual approval','pause and full restart','no duplicate download','version/acceptance guards','model API failure resumes same run through message','live requirement update auto-replans','completed task follow-up keeps task/workspace','legacy failed task retried in same conversation','deduplicated user messages and model receipts','complete work JSONL export','over 40 model calls in one durable execution'],longRunModelCalls:longTask.modelCalls,modelCalls:calls,downloadCount}));
   if(process.env.WORKFLOW_UI==='1'){

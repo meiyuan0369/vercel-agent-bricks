@@ -5,12 +5,13 @@ import {createHash} from 'node:crypto';
 import {basename,extname} from 'node:path';
 import {mkdir,readFile,stat} from 'node:fs/promises';
 import {DockerCodeSandbox,MAX_FILE_BYTES} from './docker.ts';
+import {createTerminalTools} from './terminal-tools.ts';
 
 export async function createDockerSandboxTools(scope:string,exportRoot:string,signal?:AbortSignal):Promise<ToolSet>{
   const sandbox=new DockerCodeSandbox(scope,signal);
   const kit=await createBashTool({sandbox,destination:'/workspace',maxOutputLength:30000,
     promptOptions:{toolPrompt:'Real local Docker Linux container. Python 3.14, Node.js 24 and Bash are installed. No host mounts, credentials or network. Commands are bounded, synchronous and non-interactive.'},
-    extraInstructions:'运行模型生成的算法/脚本使用此 Docker 沙箱；不是主机 PowerShell，也不是 just-bash。只在 /workspace 中读写；每条命令默认30秒。交互式 stdin 和后台进程管理尚未接入。任务要求生成的文件必须显式导出并独立验收。',
+    extraInstructions:'运行模型生成的算法/脚本使用此 Docker 沙箱；不是主机 PowerShell，也不是 just-bash。只在 /workspace 中读写；本工具每条命令默认30秒。长任务或后续stdin交互请改用 sandboxStartProcess，再按sessionId读取/输入/停止。任务要求生成的文件必须显式导出并独立验收。',
   });
   const wrap=(definition:ToolSet[string]):ToolSet[string]=>({...definition,execute:async(input,options)=>{
     const bound=new DockerCodeSandbox(scope,options.abortSignal??signal);
@@ -23,6 +24,7 @@ export async function createDockerSandboxTools(scope:string,exportRoot:string,si
   }});
   return {
     sandboxBash:wrap(kit.tools.bash),sandboxReadFile:wrap(kit.tools.readFile),sandboxWriteFile:wrap(kit.tools.writeFile),
+    ...createTerminalTools(scope,signal),
     sandboxImportFile:tool({description:'把当前任务工作目录中的一个明确文件复制到沙箱 /workspace；不挂载主机目录。最大2MB。',inputSchema:z.object({path:z.string().min(1),destination:z.string().min(1)}),execute:async({path,destination},options)=>{
       const {workspacePath}=await import('../tasks/work-tools.ts');const source=await workspacePath(exportRoot,path),info=await stat(source);
       if(!info.isFile()||info.size>MAX_FILE_BYTES)throw Error('只允许导入任务目录内不超过2MB的普通文件');

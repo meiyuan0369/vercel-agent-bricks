@@ -14,7 +14,7 @@ test('sandbox paths and container identities cannot select host paths or arbitra
 });
 test('official bash-tool registration is lazy and exposes an explicit import/export boundary',async()=>{
   const tools=await createDockerSandboxTools('lazy-unit',resolve('data/sandbox-lazy'));
-  assert.deepEqual(Object.keys(tools),['sandboxBash','sandboxReadFile','sandboxWriteFile','sandboxImportFile','sandboxExportFile']);
+  assert.deepEqual(Object.keys(tools),['sandboxBash','sandboxReadFile','sandboxWriteFile','sandboxStartProcess','sandboxReadProcessOutput','sandboxSendInput','sandboxProcessStatus','sandboxListProcesses','sandboxStopProcess','sandboxImportFile','sandboxExportFile']);
   assert.ok(tools.sandboxBash.description.includes('WORKING DIRECTORY: /workspace'));
 });
 test('real Docker isolation, official tools, exports, scopes, timeout cleanup and noninteractive baseline',{skip:process.env.RUN_DOCKER_TESTS!=='1'},async()=>{

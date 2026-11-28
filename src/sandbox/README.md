@@ -44,6 +44,54 @@ CLI 与微信目前保留原有实验工具路径，本轮没有切换它们的�
 
 容器与应用后端是不同进程：后端重启而 Docker 容器仍在时，可以按作用域重新连接；Docker 重启、容器到期、超时或手动清理后，tmpfs 文件不提供恢复保证。Workflow 的任务记录与已导出产物仍在主机，但不能把它们当作已经恢复了沙箱进程或内存。
 
+2026-11-28 新增终端会话：上述“单命令30秒、超时清理整个容器”仍适用于同步 `sandboxBash`。下面的会话工具独立管理进程组，单个会话超时/取消不删除容器或其他会话。
+
+## 终端会话管理（2026-11-28）
+
+在网页/桌面聊天与工作模式新增六个工具：
+
+- `sandboxStartProcess({command, timeoutSeconds:300})`：启动进程并立即返回 `sessionId`、运行状态和首批输出。最多600秒，不受短命令30秒期限约束。
+- `sandboxReadProcessOutput({sessionId,cursor:0,waitMs:1000})`：增量读取，后续使用上次的 `nextCursor`；每次最多16KB。`waitMs` 最多10000，有新输出会提前返回。
+- `sandboxSendInput({sessionId,text,closeStdin:false})`：向同一进程写入，回车用 `\n`，每次最多4096 UTF-8字节；`closeStdin:true` 发送 EOF。
+- `sandboxProcessStatus({sessionId})`：查询当前状态、退出码、输入是否仍开放，不返回旧输出。
+- `sandboxListProcesses({})`：重新发现当前范围的会话，后端重启后可用；不创建新容器。
+- `sandboxStopProcess({sessionId})`：终止该进程组，先 TERM、0.5秒后 KILL；查询 `terminationConfirmed` 核对是否已退出。
+
+`running` 只说明进程仍在，不证明程序进展、等待输入或已经成功。`exited` 配合 `exitCode=0` 才说明命令正常退出；仍需检查产物。`cancelled`、`timed-out`、`output-limit`、`lost` 是不同结果；取消请求发出时退出码可能尚未确认。读到终态后还要处理 `hasMore=true` 的剩余输出。`lost` 不会自动重新执行命令。
+
+会话 ID 包含容器真实 ID 和进程记录 ID，不能把旧 ID 接到替换后的容器；工具还核对当前聊天/任务作用域。工具调用 ID 用作启动和输入的去重键。服务在启动进程前保存意图；服务自身异常重启后旧记录变为 lost，不能把同一启动请求重新执行。此机制不等于任意外部副作用的 exactly-once 保证。
+
+实现是项目自有的 `terminal-tools.ts` + `terminal-broker.py`，通过 Python 标准库的 `subprocess`、管道、进程组和 Unix socket 工作，依赖现有 Docker 隔离边界。官方 AI SDK/bash-tool/Workflow/Windows-MCP 源码未修改。可信管理代码经 Docker stdin 传入容器，不挂载主机文件，不需要重新下载镜像或安装第三方服务。服务在容器内持有 stdin/stdout；Windows 后端退出不会关闭这些管道。
+
+限制：
+
+- 这是 Linux 沙箱的管道会话，不是 Windows 原生 PowerShell/ConPTY，也不是完整 PTY；支持 `input()`、行输入、普通 stdout/stderr，不保证 curses、全屏编辑器或 TTY 专用提示。
+- 每个容器最多4个活跃会话、32个累计记录；每个会话保留最近1MB合并输出，`droppedBytes` 明示跳过的字节，累计输出超过8MB则停止。输出被合并后不保留 stdout/stderr 逐条来源。
+- 服务负责默认300秒、最长600秒的进程期限；容器仍有从创建起30分钟的总寿命。临近到期启动任务可能提前丢失；服务本身崩溃时进程期限不再由其保证，容器总寿命仍是最终边界。
+- 暂停/取消助手回复或暂停 Workflow，只停止后续模型/工具操作；已启动的沙箱计算继续运行到完成、超时或显式 StopProcess。取消一个进程不应删除其他会话文件。若调用同步 Bash 导致容器整体清理，所有会话会一起失效。
+- 后端重启而原容器仍活着，可重新连接；容器/引擎重启或清理后进程和 tmpfs 不可恢复。Workflow 保存逻辑任务及已知 ID，不保存进程内存。
+- 工具调用的输入/返回值沿用 SQLite rollout/Workflow 事件保存；未读取的原始终端输出不会自动完整备份到 SQLite。待取回产物仍须显式导出。
+
+### 重新做实验一：同一程序运行120秒
+
+新建对话，发送：
+
+> 用终端会话工具 sandboxStartProcess 原样运行 `python /opt/agent-examples/long_task.py`，timeoutSeconds=180。不要用 sandboxBash、改脚本、缩短时长或重复启动。保存 sessionId，用 sandboxReadProcessOutput 和 nextCursor 增量读取，可用 waitMs=10000。报告真实状态；等到 exitCode=0 后读取 long-result.json，核对输出与文件的 runId 和 PID，再用 sandboxExportFile 导出。running 不算成功。
+
+预期：过程出现启动、重复读取同一会话、新增进度、正常退出与导出；不再是30秒后124并删除容器。进度打印可能让读取提前返回，工具调用次数取决于模型策略。
+
+### 重新做实验二：随机挑战后续输入
+
+另开新对话，发送：
+
+> 用 sandboxStartProcess 原样执行 `python /opt/agent-examples/interactive_task.py`，timeoutSeconds=120。先读取随机 challenge，再用 sandboxSendInput 向同一 sessionId 输入 `CONFIRM <实际挑战码>` 并在末尾加换行，不要预先猜测或用管道代答。继续读取，核对 exitCode=0、interactive-result.json 与初次输出的 runId/PID一致，最后导出结果。不要修改脚本或在 Windows 本机运行。
+
+预期：不再是 EOF/退出码3，而是“先输出、后输入、再输出”的同一进程会话。
+
+可选重连实验：启动长任务后暂停助手或工作流，从托盘完整退出，再立即 `npm run desktop` 并回到原聊天/任务，要求“先 ListProcesses，再查询原 sessionId，不要重启脚本”。必须在原容器30分钟寿命内；工作任务的重新观察与验收仍由 Workflow 管理。
+
+真实终端测试：PowerShell 中先 `$env:RUN_DOCKER_TESTS='1'`，再 `node --test tests/terminal.test.mjs`。包含未缩短的120秒脚本、随机挑战、独立 Node 进程重连、去重、EOF、取消、超时、输出截断与旧 ID 失效测试。
+
 这是代码执行通道的隔离，不是整个 Windows 助手的权限沙箱。Windows-MCP 仍按用户授权操作主机。模型指令要求计算/生成脚本使用沙箱、沙箱失败不回退主机；主机通用工具还在，不能宣称所有主机能力都已被强制隔离。Docker 容器也不等于每个会话都有独立内核的微虚拟机。
 
 ## 三个体验步骤
@@ -78,7 +126,7 @@ CLI 与微信目前保留原有实验工具路径，本轮没有切换它们的�
 
 > 只调用一次 sandboxBash，原样执行 `python /opt/agent-examples/interactive_task.py`。不要改程序、预先管道输入、开可见终端、用鼠标代输或自动重试。记录它是否支持“先读到随机挑战，再向同一进程输入回答”。无法输入时如实说明原因，不要声称交互成功。
 
-当前预期：显示随机挑战，随后 stderr 为 STDIN_CLOSED，退出码 3，没有成功结果文件。未来会话管理工具应能先读挑战、再写入同一进程的 stdin、最后得到退出码 0。沙箱隔离与持续终端管理是不同功能，本轮未增加终端服务。
+同步入口的预期：显示随机挑战，随后 stderr 为 STDIN_CLOSED，退出码 3，没有成功结果文件。这是故意保留的旧入口基线；2026-11-28 新会话工具的成功测试见前面的“重新做实验二”，不要混用两种提示词。
 
 ## 验证
 

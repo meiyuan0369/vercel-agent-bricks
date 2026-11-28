@@ -31,9 +31,12 @@ const mock = createServer(async (req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const chunk = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
   if(lastUser.includes('sandbox-code-smoke')){
-    assert.ok(body.tools.some(t=>t.function.name==='sandboxBash'));
-    if(!hasResult){chunk({role:'assistant',tool_calls:[{index:0,id:'sandbox-'+requests,type:'function',function:{name:'sandboxBash',arguments:JSON.stringify({command:'python -c "print(100+23)"'})}}]});chunk({},'tool_calls');}
-    else {assert.ok(body.messages.some(m=>m.role==='tool'&&m.content.includes('123')&&m.content.includes('local-docker')));chunk({role:'assistant',content:'沙箱计算验证：123'});chunk({},'stop');}
+    assert.ok(body.tools.some(t=>t.function.name==='sandboxStartProcess'));
+    const results=body.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content)),last=results.at(-1);
+    if(!last||last.status==='running'||last.hasMore){
+      const name=last?'sandboxReadProcessOutput':'sandboxStartProcess',args=last?{sessionId:last.sessionId,cursor:last.nextCursor,waitMs:1000}:{command:'python -c "import time; print(100+23,flush=True); time.sleep(1)"',timeoutSeconds:10};
+      chunk({role:'assistant',tool_calls:[{index:0,id:'sandbox-'+requests,type:'function',function:{name,arguments:JSON.stringify(args)}}]});chunk({},'tool_calls');
+    }else {assert.equal(last.status,'exited');assert.equal(last.exitCode,0);assert.ok(results.some(r=>r.output?.includes('123')&&r.sandbox.provider==='local-docker'));chunk({role:'assistant',content:'沙箱计算验证：123'});chunk({},'stop');}
   } else if (lastUser.includes('facts-write:') || lastUser.includes('facts-correct:')) {
     assert.ok(body.tools.some(t=>t.function.name==='rememberFact'));
     assert.ok(body.tools.some(t=>t.function.name==='recallFacts'));
@@ -207,8 +210,8 @@ try {
   const sb=await fetch(`${origin}/api/chat`,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({id:sandboxSession,model:session.model,messages:[{id:'sb-user',role:'user',parts:[{type:'text',text:'sandbox-code-smoke：在隔离环境计算100+23'}]}]})});
   const sbStream=await sb.text();assert.equal(sb.status,200,sbStream);assert.ok(sbStream.includes('沙箱计算验证'),sbStream);
   const sbHistory=await fetch(`${origin}/api/history`,{headers:{Origin:origin}}).then(r=>r.json()),sbSaved=sbHistory.sessions.find(s=>s.id===sandboxSession);
-  const sbLog=await fetch(`${origin}/api/runs/${sbSaved.lastRunId}`,{headers:{Origin:origin}}).then(r=>r.text());assert.ok(sbLog.includes('sandboxBash')&&sbLog.includes('local-docker'));
-  console.log('PASS: real Next chat stream -> official bash-tool -> restricted Docker Python -> SQLite tool results');
+  const sbLog=await fetch(`${origin}/api/runs/${sbSaved.lastRunId}`,{headers:{Origin:origin}}).then(r=>r.text());assert.ok(sbLog.includes('sandboxStartProcess')&&sbLog.includes('sandboxReadProcessOutput')&&sbLog.includes('local-docker'));
+  console.log('PASS: real Next chat stream -> managed Docker terminal start/read/exit -> SQLite tool results');
   await writeFile(join(project, 'data', 'persistence-smoke-result.json'), JSON.stringify({ passed: true, model: 'local mock', modelCalls: requests, realTool: 'getLocalTime', ragInjected, experimentInjected, events: events.map(e => e.event) }, null, 2));
   console.log('PASS: Next route + mock model + real read-only time/file tools + SQLite history/events + attachments/model hydration + JSONL export + ETag + stale request rejection + guard metadata');
 } finally {

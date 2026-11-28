@@ -86,7 +86,7 @@ export async function executeAction(root:string,name:string,input:Record<string,
   return invokeNative(name,input,callId);
 }
 export async function executeObservation(name:string,input:Record<string,unknown>,root?:string){
-  if(name==='sandboxReadFile'){if(!root)throw Error('缺少沙箱任务范围');return invokeSandboxTool(root,name,input,'work-sandbox-read');}
+  if(['sandboxReadFile','sandboxReadProcessOutput','sandboxProcessStatus','sandboxListProcesses'].includes(name)){if(!root)throw Error('缺少沙箱任务范围');return invokeSandboxTool(root,name,input,'work-sandbox-read');}
   if(name==='webSearch')return webSearchTool.execute!(input as {query:string},{toolCallId:'work-search',messages:[],context:{}});
   if(name==='readFile'){if(typeof input.path!=='string')throw Error('需要 path');const info=await stat(input.path);if(info.size>64*1024)throw Error('只读文本最大64KB');return {path:input.path,text:await readFile(input.path,'utf8')};}
   if(!['windows_Snapshot','windows_Scrape'].includes(name))throw Error('观察工具只允许 Snapshot、Scrape、readFile、webSearch');

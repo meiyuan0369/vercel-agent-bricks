@@ -47,7 +47,7 @@ export function createLocalAgent(
     fileInstructions,
     memoryContext,
     workspaceInstructions,
-    sandboxTools?'sandboxBash/sandboxReadFile/sandboxWriteFile 连接本地 Docker Linux 沙箱，支持 Python 和 Node.js。计算、执行你生成的脚本优先使用这些工具；主机仍是 Windows。沙箱不含本机文件、桌面、API密钥或网络；需要文件时明确导入，需要主机产物时显式 sandboxExportFile，再核对结果。Docker不可用就说明原因，不能改在主机执行生成的代码。此入口没有持续终端会话/交互stdin能力。':'',
+    sandboxTools?'sandboxBash/sandboxReadFile/sandboxWriteFile 连接本地 Docker Linux 沙箱，支持 Python 和 Node.js。计算、执行你生成的脚本优先使用这些工具；主机仍是 Windows。沙箱不含本机文件、桌面、API密钥或网络；需要文件时明确导入，需要主机产物时显式 sandboxExportFile，再核对结果。Docker不可用就说明原因，不能改在主机执行生成的代码。短命令sandboxBash仍有30秒限制；长任务和交互程序用sandboxStartProcess启动，保存sessionId，sandboxReadProcessOutput按nextCursor增量读取，sandboxSendInput向同一进程输入（回车需换行），sandboxProcessStatus/ListProcesses查询，sandboxStopProcess终止。running不是成功，须等待exitCode=0、读取剩余输出并验收产物；lost/未知时不得盲目重启。无新输出可能正常等待，避免密集轮询。应用取消回复只停止后续工具调用，不自动杀死这些受期限管理的计算进程；用户要求终止程序时明确调用StopProcess。':'',
     projectDirectory && windowsTools
       ? windowsTools.windows_PowerShell ? 'windows_ 前缀工具连接真实 Windows 系统。查询进程、窗口和本机状态优先用对应 Windows 工具，运行本机命令用 windows_PowerShell。虚拟 bash 用于临时数据处理。根据工具实际结果报告。修改或删除数据、结束进程及对外发送前核对用户授权。桌面操作完成或等待用户时用 windows_ControlStatus 释放控制。' : 'windows_ 前缀工具仅开放真实 Windows 的只读快照和网页提取，当前没有命令执行、鼠标键盘、启动程序或文件修改能力。'
       : '',

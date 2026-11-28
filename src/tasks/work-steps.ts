@@ -108,7 +108,7 @@ export async function performWorkStep(id:string,subtaskId:string,name:string,inp
   let output:unknown,failed=false;
   try{output=await executeAction(task.workspace,name,input,callId);}catch(error){failed=true;output={error:(error as Error).message};}
   const outcome=classifyOutcome(output,failed,name);
-  const unknown=outcome==='timed-out'||outcome==='blocked'||failed&&name.startsWith('windows_');
+  const unknown=outcome==='timed-out'||outcome==='blocked'||failed&&(name.startsWith('windows_')||/^sandbox(?:StartProcess|SendInput|StopProcess)$/.test(name));
   const archived=store.store.assets.archive(output??null,{type:'work-effect',id:id+':'+callId,sessionId:task.sessionId});
   store.store.db.prepare('UPDATE work_effects SET status=?,output_json=? WHERE task_id=? AND call_id=?').run(unknown?'unknown':outcome==='failed'?'failed':'returned',JSON.stringify(archived),id,callId);
   store.update(id,'tool-end',t=>{if(outcome==='blocked'||unknown){t.state='blocked';t.error='系统接管、超时或原生调用结果未知，请核实真实状态再继续';}},{subtaskId,callId,name,input,output,failed,outcome,generation:task.resumeGeneration});
